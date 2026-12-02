@@ -37,7 +37,7 @@ from common import (
     load_config,
     load_ov_pipeline,
     match_snippet,
-    ollama_chat,
+    llm_chat,
     per_app_mode,
     save_config,
 )
@@ -1004,11 +1004,14 @@ class WhisperDictationDaemon:
                 messages.append({"role": "assistant", "content": example_out})
             messages.append({"role": "user", "content": text})
 
+        provider = str(self.config.get("llm_provider", "ollama"))
+        model = (self.config.get("claude_model") if provider == "claude"
+                 else self.config.get("ollama_model"))
         print(
-            f"[whisper-dictation] ollama chat model={self.config.get('ollama_model')} "
+            f"[whisper-dictation] ai cleanup provider={provider} model={model} "
             f"input_chars={len(text)}", flush=True,
         )
-        cleaned = ollama_chat(
+        cleaned = llm_chat(
             self.config, messages, temperature=0.1, timeout=120,
             think=bool(self.config.get("ollama_thinking", False)),
         )
@@ -1029,7 +1032,7 @@ class WhisperDictationDaemon:
             "- keine Erklaerungen, keine Vorrede. Behalte englische Fachbegriffe bei."
         )
         user = f"Anweisung: {instruction}\n\nText:\n{text}"
-        return ollama_chat(
+        return llm_chat(
             self.config,
             [{"role": "system", "content": system}, {"role": "user", "content": user}],
             temperature=0.3, timeout=180,

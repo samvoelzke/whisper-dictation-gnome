@@ -41,7 +41,7 @@ os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 # (numpy alone is ~160 ms). common.py is import-cheap (stdlib only).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import CACHE_DIR, RECORDINGS_DIR, load_config, ollama_chat
+from common import CACHE_DIR, RECORDINGS_DIR, llm_chat, load_config
 
 STATE_FILE = CACHE_DIR / "recorder-state.json"
 CHUNK_SECONDS = 300  # 5-minute transcription chunks
@@ -414,6 +414,8 @@ def cmd_rename(args: argparse.Namespace) -> int:
         return 1
     meta = _read_json(meta_path, {})
     meta["title"] = (args.title or "").strip() or meta.get("title", args.base)
+    # A title the user typed is never overwritten by auto-organize.
+    meta["title_source"] = "user"
     _write_json(meta_path, meta)
     print(json.dumps({"base": args.base, "title": meta["title"]}))
     return 0
@@ -676,9 +678,9 @@ def _maybe_auto_note(base: str, cfg: dict[str, Any], duration: float) -> None:
         return
     if len(_strip_markers(txt_path.read_text(encoding="utf-8")).split()) < 40:
         return  # too short for a useful note
-    kind = _classify_kind(base, cfg, duration)
     meta_path = RECORDINGS_DIR / f"{base}.meta.json"
     meta = _read_json(meta_path, {})
+    kind = meta.get("kind") if meta.get("kind") in KIND_NOTES else _classify_kind(base, cfg, duration)
     meta["kind"] = kind
     _write_json(meta_path, meta)
     label, focus = KIND_NOTES[kind]
@@ -688,6 +690,217 @@ def _maybe_auto_note(base: str, cfg: dict[str, Any], duration: float) -> None:
                                          quiet=True))
     except Exception as exc:  # noqa: BLE001 — best effort
         print(f"[recorder] auto-note failed: {exc}", file=sys.stderr, flush=True)
+
+
+ORGANIZE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "kind": {"type": "string", "enum": ["meeting", "vorlesung", "memo"]},
+        "title": {"type": "string"},
+        "folder": {"type": "string"},
+    },
+    "required": ["kind", "title", "folder"],
+    "additionalProperties": False,
+}
+
+
+def _known_folders() -> list[str]:
+    folders = set()
+    for meta_path in RECORDINGS_DIR.glob("*.meta.json"):
+        f = normalize_folder(_read_json(meta_path, {}).get("folder", ""))
+        if f:
+            folders.add(f)
+    try:
+        folders |= {normalize_folder(f) for f in load_config().get("recorder_folders", [])}
+    except Exception:  # noqa: BLE001
+        pass
+    folders.discard("")
+    return sorted(folders, key=str.casefold)
+
+
+def organize_recording(base: str, cfg: dict[str, Any], force: bool = False) -> dict:
+    """One AI call that files a recording: kind (meeting/vorlesung/memo), a
+    short title and a folder. Keeps a title the user typed and a folder the
+    user picked. Returns what changed."""
+    meta_path = RECORDINGS_DIR / f"{base}.meta.json"
+    txt_path = RECORDINGS_DIR / f"{base}.txt"
+    meta = _read_json(meta_path, {})
+    if not meta or not txt_path.exists():
+        return {"base": base, "skipped": "no_transcript"}
+    transcript = txt_path.read_text(encoding="utf-8")
+    words = _strip_markers(transcript).split()
+    if len(words) < 15:
+        return {"base": base, "skipped": "too_short"}
+    duration = float(meta.get("duration_seconds", 0) or 0)
+    speakers = _speaker_names(transcript)
+    # Beginning + middle + end: titles need the topic, kind needs the shape.
+    paras = [p.strip() for p in transcript.split("\n\n") if p.strip()]
+    if len(paras) > 60:
+        paras = paras[:30] + ["[…]"] + paras[len(paras) // 2: len(paras) // 2 + 15] \
+            + ["[…]"] + paras[-15:]
+    excerpt = "\n".join(p[:300] for p in paras)[:9000]
+    folders = _known_folders()
+    folder_hint = ("Vorhandene Ordner (Unterordner mit /): " + "; ".join(folders)
+                   if folders else "Es gibt noch keine Ordner.")
+    system = (
+        "Du ordnest Audio-Aufnahmen ein. Antworte nur mit JSON: "
+        '{"kind": "meeting|vorlesung|memo", "title": "...", "folder": "..."}.\n'
+        "kind: meeting = Gespräch, Call oder Besprechung mit mehreren Personen; "
+        "vorlesung = Vortrag, Vorlesung, Lehrvideo, Tutorial (einer erklärt Stoff); "
+        "memo = kurze Sprachnotiz an sich selbst.\n"
+        "title: 3 bis 7 Wörter, konkret und sachlich, worum es geht (Thema, Kunde, "
+        "Fach), in der Sprache des Transkripts, ohne Datum, ohne Anführungszeichen. "
+        "Erfinde keine Namen.\n"
+        "folder: Nimm einen vorhandenen Ordner, wenn er klar passt (auch einen "
+        "Unterordner). Sonst schlage einen kurzen neuen Ordner vor, aber nur für "
+        "ein klar wiederkehrendes Thema wie eine Firma, einen Kunden oder ein "
+        "Studienfach. Im Zweifel leerer String.\n" + folder_hint)
+    user = (f"Dauer: {int(duration // 60)} Minuten. Sprecher: "
+            f"{', '.join(speakers) if speakers else 'unbekannt'}.\n\n"
+            f"Transkript (Auszug):\n{excerpt}")
+    data = llm_chat(cfg, [{"role": "system", "content": system},
+                          {"role": "user", "content": user}],
+                    temperature=0.2, timeout=180, json_schema=ORGANIZE_SCHEMA)
+    if not isinstance(data, dict):
+        raise ValueError("unerwartete KI-Antwort")
+    changes: dict[str, str] = {}
+    kind = str(data.get("kind", "")).strip().lower()
+    if kind in KIND_NOTES and kind != meta.get("kind"):
+        meta["kind"] = changes["kind"] = kind
+    title = str(data.get("title", "")).strip().strip('"„“').splitlines()[0][:80] \
+        if str(data.get("title", "")).strip() else ""
+    if title and meta.get("title_source") != "user" and title != meta.get("title"):
+        meta["title"] = changes["title"] = title
+        meta["title_source"] = "auto"
+    folder = normalize_folder(str(data.get("folder", "")))
+    if folder and cfg.get("recorder_auto_folder", True) \
+            and (force or not meta.get("folder")) and meta.get("folder_source") != "user":
+        if folder != meta.get("folder"):
+            meta["folder"] = changes["folder"] = folder
+            meta["folder_source"] = "auto"
+    if changes:
+        _write_json(meta_path, meta)
+    return {"base": base, "changes": changes}
+
+
+TASKS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "tasks": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string"},
+                    "priority": {"type": "string", "enum": ["hoch", "mittel", "niedrig"]},
+                    "mine": {"type": "boolean"},
+                    "owner": {"type": "string"},
+                    "from": {"type": "string"},
+                    "due": {"type": "string"},
+                    "time": {"type": "string"},
+                },
+                "required": ["task", "priority", "mine", "owner", "from", "due", "time"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["tasks"],
+    "additionalProperties": False,
+}
+
+TASKS_SYSTEM = (
+    "Du liest das Transkript einer Besprechung und listest die konkreten Aufgaben "
+    "(To-dos), die darin vergeben oder zugesagt werden. Antworte nur mit JSON: "
+    '{"tasks": [{"task", "priority", "mine", "owner", "from", "due", "time"}]}.\n'
+    "- task: eine klare, umsetzbare Aufgabe, beginnend mit einem Verb, max. 15 Wörter.\n"
+    "- mine: true, wenn der Nutzer ('Ich' im Transkript) die Aufgabe erledigen soll "
+    "oder sie zugesagt hat. Ohne Sprechermarkierung: true, wenn sie den Zuhörer betrifft.\n"
+    "- owner: wer sie erledigt ('Ich' oder Name). from: wer sie vergeben hat, sonst ''.\n"
+    "- priority: 'hoch' = ausdrücklich dringend, wichtig oder mit naher Frist, oder vom "
+    "Chef/Kunden klar gefordert; 'mittel' = normale Arbeitsaufgabe; 'niedrig' = "
+    "nice to have, optional, 'wenn Zeit ist'.\n"
+    "- due: genannte Frist wörtlich ('bis Freitag'), sonst ''. time: [mm:ss]-Marke der "
+    "Stelle im Transkript, sonst ''.\n"
+    "Nur echte Aufgaben, keine bloßen Themen oder Feststellungen. Keine Duplikate. "
+    "Leere Liste, wenn es keine gibt."
+)
+
+
+def extract_tasks(base: str, cfg: dict[str, Any]) -> dict:
+    """Ask the AI for the to-dos of a recording, keep done-flags of tasks that
+    survive a re-run, store <base>.tasks.json."""
+    txt_path = RECORDINGS_DIR / f"{base}.txt"
+    if not txt_path.exists():
+        return {"error": "transcript_not_found", "base": base}
+    transcript = txt_path.read_text(encoding="utf-8").strip()
+    found: list[dict] = []
+    for block in _split_words(transcript, 6000):
+        data = llm_chat(cfg, [{"role": "system", "content": TASKS_SYSTEM + _speaker_hint(transcript)},
+                              {"role": "user", "content": f"Transkript:\n{block}"}],
+                        temperature=0.2, timeout=300, json_schema=TASKS_SCHEMA)
+        items = data.get("tasks", []) if isinstance(data, dict) else data
+        for it in items or []:
+            if isinstance(it, dict) and str(it.get("task", "")).strip():
+                found.append(it)
+    path = RECORDINGS_DIR / f"{base}.tasks.json"
+    old = _read_json(path, {})
+    done_before = {str(t.get("task", "")).strip().lower()
+                   for t in old.get("tasks", []) if t.get("done")}
+    seen, tasks = set(), []
+    for it in found:
+        text = str(it.get("task", "")).strip()
+        key = text.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        prio = str(it.get("priority", "mittel")).lower()
+        tasks.append({
+            "task": text,
+            "priority": prio if prio in ("hoch", "mittel", "niedrig") else "mittel",
+            "mine": bool(it.get("mine", True)),
+            "owner": str(it.get("owner", "")).strip(),
+            "from": str(it.get("from", "")).strip(),
+            "due": str(it.get("due", "")).strip(),
+            "time": str(it.get("time", "")).strip(),
+            "done": key in done_before,
+        })
+    out = {"tasks": tasks, "created": datetime.now().isoformat(timespec="seconds"),
+           "provider": str(cfg.get("llm_provider", "ollama"))}
+    _write_json(path, out)
+    return {"base": base, "tasks": len(tasks),
+            "mine": sum(1 for x in tasks if x["mine"])}
+
+
+def cmd_tasks(args: argparse.Namespace) -> int:
+    try:
+        r = extract_tasks(args.base, load_config())
+    except Exception as exc:  # noqa: BLE001
+        r = {"error": str(exc)[:300], "base": args.base}
+    print(json.dumps(r, ensure_ascii=False))
+    return 1 if "error" in r else 0
+
+
+def cmd_organize(args: argparse.Namespace) -> int:
+    """Auto-file one recording or all of them (kind, title, folder)."""
+    cfg = load_config()
+    bases = [args.base] if args.base else sorted(
+        (p.name[:-len(".meta.json")] for p in RECORDINGS_DIR.glob("*.meta.json")),
+        reverse=True)
+    results = []
+    for base in bases:
+        try:
+            r = organize_recording(base, cfg, force=bool(args.force))
+        except Exception as exc:  # noqa: BLE001 — keep going with the others
+            r = {"base": base, "error": str(exc)[:200]}
+        results.append(r)
+        print(f"[recorder] organize {base}: {r}", file=sys.stderr, flush=True)
+    changed = sum(1 for r in results if r.get("changes"))
+    errors = [r for r in results if r.get("error")]
+    out = {"organized": changed, "total": len(results), "results": results}
+    if errors and not changed:
+        out["error"] = errors[0]["error"]
+    print(json.dumps(out, ensure_ascii=False))
+    return 0 if not (errors and not changed) else 1
 
 
 def _decode_chunk(audio: Path, start: float, length: float):
@@ -846,8 +1059,6 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
     chars = len(txt_path.read_text()) if txt_path.exists() else 0
     # Post-analysis pipeline — every step is best effort and reports its
     # phase via progress.json so the GUI can narrate what's happening.
-    _progress(total, "title", segs)
-    _maybe_auto_title(base, cfg)
     if cfg.get("speaker_enabled") and cfg.get("recorder_auto_speakers", True) \
             and total >= 20:
         _progress(total, "speakers", segs)
@@ -855,6 +1066,13 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
             cmd_diarize(argparse.Namespace(base=base, quiet=True))
         except Exception as exc:  # noqa: BLE001 — best effort
             print(f"[recorder] speakers skipped: {exc}", file=sys.stderr, flush=True)
+    if cfg.get("recorder_auto_title", True):
+        _progress(total, "title", segs)
+        try:
+            organize_recording(base, cfg)
+        except Exception as exc:  # noqa: BLE001 — AI down never fails transcription
+            print(f"[recorder] organize skipped: {exc}", file=sys.stderr, flush=True)
+            _maybe_auto_title(base, cfg)
     if cfg.get("recorder_auto_chapters", True) and total >= 120:
         _progress(total, "chapters", segs)
         try:
@@ -867,6 +1085,13 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
             _maybe_auto_note(base, cfg, total)
         except Exception as exc:  # noqa: BLE001 — best effort
             print(f"[recorder] auto-note skipped: {exc}", file=sys.stderr, flush=True)
+    if cfg.get("recorder_auto_tasks", True) and \
+            _read_json(RECORDINGS_DIR / f"{base}.meta.json", {}).get("kind") == "meeting":
+        _progress(total, "tasks", segs)
+        try:
+            extract_tasks(base, cfg)
+        except Exception as exc:  # noqa: BLE001 — best effort
+            print(f"[recorder] tasks skipped: {exc}", file=sys.stderr, flush=True)
     _progress(total, "done", segs)
     _notify("Transkription fertig", f"{base} ({chars} Zeichen)")
     print(json.dumps({"base": base, "status": "done", "chars": chars}))
@@ -879,7 +1104,8 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
 # ── phase 3: summarize via Ollama (map-reduce) ───────────────────────────────
 
 def _ollama_chat(cfg: dict[str, Any], system: str, user: str, timeout: int = 300) -> str:
-    return ollama_chat(
+    """Text answer from the configured AI (Ollama or Claude, see llm_chat)."""
+    return llm_chat(
         cfg,
         [{"role": "system", "content": system}, {"role": "user", "content": user}],
         temperature=0.3, timeout=timeout,
@@ -1551,6 +1777,7 @@ def cmd_set_folder(args: argparse.Namespace) -> int:
         print(json.dumps({"error": "bad_name", "base": args.base}))
         return 1
     meta = _read_json(meta_path, {})
+    meta["folder_source"] = "user"  # auto-organize leaves this choice alone
     if folder:
         meta["folder"] = folder
     else:
@@ -1564,7 +1791,7 @@ def cmd_delete(args: argparse.Namespace) -> int:
     base = args.base
     for suffix in (".opus", ".meta.json", ".txt", ".progress.json",
                    ".summary.md", ".notes.json", ".chapters.json", ".speakers.json",
-                   SEGMENTS_SUFFIX):
+                   ".tasks.json", SEGMENTS_SUFFIX):
         (RECORDINGS_DIR / f"{base}{suffix}").unlink(missing_ok=True)
     print(json.dumps({"base": base, "status": "deleted"}))
     return 0
@@ -1650,6 +1877,16 @@ def main() -> int:
                    help="exact number of speakers if known (0 = detect)")
     s.set_defaults(func=cmd_diarize)
 
+    s = sub.add_parser("tasks")
+    s.add_argument("base")
+    s.set_defaults(func=cmd_tasks)
+
+    s = sub.add_parser("organize")
+    s.add_argument("base", nargs="?", default="")
+    s.add_argument("--all", action="store_true", help="every recording")
+    s.add_argument("--force", action="store_true", help="also re-file recordings that have a folder")
+    s.set_defaults(func=cmd_organize)
+
     s = sub.add_parser("set-folder")
     s.add_argument("base")
     s.add_argument("--folder", default="")
@@ -1664,7 +1901,7 @@ def main() -> int:
     # same total compute, but typing/browsing stays smooth while it grinds.
     # record-* stays at normal priority — dropping live capture is worse.
     if args.cmd in ("transcribe", "diarize", "summarize", "chapters",
-                    "ask", "import"):
+                    "ask", "import", "organize", "tasks"):
         try:
             os.nice(10)
         except OSError:

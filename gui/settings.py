@@ -51,6 +51,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 # Config schema, load/save (atomic) and hotkey labels live in the shared core.
 sys.path.insert(0, str(PROJECT_ROOT / "dictation"))
 from common import (  # noqa: E402
+    CLAUDE_MODELS,
+    claude_status,
     DEFAULT_PER_APP_MODES,
     DICTATION_MODES,
     HISTORY_FILE,
@@ -2740,10 +2742,11 @@ class RecorderView(Gtk.Box):
     # Post-transcription phases (recorder writes them into progress.json) —
     # the auto-pipeline narrates itself instead of hanging at "100 %".
     POST_PHASES = {
-        "title": "Wähle Titel …",
+        "title": "Ordne ein: Art, Titel, Ordner …",
         "speakers": "Erkenne Sprecher …",
         "chapters": "Erkenne Kapitel …",
         "note": "Erstelle Notiz …",
+        "tasks": "Suche Aufgaben …",
     }
 
     def _busy_subtitle(self, base):
@@ -2953,6 +2956,13 @@ class RecorderView(Gtk.Box):
         self._detail["tr_empty"] = tr_empty
         tr_page.append(tr_empty)
         content_stack.add_titled(tr_page, "transkript", "Transkript")
+        # Aufgaben: what *I* have to do, by priority (AI, see recorder tasks).
+        tasks_scroll = Gtk.ScrolledWindow(vexpand=True)
+        tasks_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18,
+                            margin_top=16, margin_bottom=24)
+        tasks_scroll.set_child(tasks_box)
+        self._detail["tasks_box"] = tasks_box
+        content_stack.add_titled(tasks_scroll, "aufgaben", "Aufgaben")
 
         # — Notizen: one own tab per summary, created dynamically by
         # _load_notes ("Transkript | Protokoll | Action-Items | …").
@@ -4013,6 +4023,149 @@ class RecorderView(Gtk.Box):
         dlg.connect("response", on_resp)
         dlg.present(self.get_root())
 
+    # ── Aufgaben tab ────────────────────────────────────────────────────────
+    PRIORITIES = (("hoch", "Sehr wichtig", "error"),
+                  ("mittel", "Wichtig", "warning"),
+                  ("niedrig", "Nice to have", "dimmed"))
+
+    def _load_tasks(self, base) -> None:
+        box = self._detail.get("tasks_box")
+        if box is None or self._detail_base != base:
+            return
+        child = box.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            box.remove(child)
+            child = nxt
+        path = RECORDINGS_DIR / f"{base}.tasks.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            data = None
+        busy = self._detail.get("tasks_busy", False)
+        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        title = Gtk.Label(label="Was du erledigen musst", xalign=0, hexpand=True)
+        title.add_css_class("title-4")
+        head.append(title)
+        if busy:
+            head.append(make_spinner())
+        btn = Gtk.Button(label="Neu erkennen" if data else "Aufgaben erkennen",
+                         sensitive=not busy)
+        if not data:
+            btn.add_css_class("suggested-action")
+        btn.add_css_class("pill")
+        btn.connect("clicked", lambda *_: self._run_tasks(base))
+        head.append(btn)
+        box.append(head)
+        if not (RECORDINGS_DIR / f"{base}.txt").exists():
+            hint = Gtk.Label(label="Erst transkribieren, dann findet die KI die Aufgaben.",
+                             xalign=0)
+            hint.add_css_class("dimmed")
+            box.append(hint)
+            btn.set_sensitive(False)
+            return
+        if not data:
+            hint = Gtk.Label(
+                label="Die KI liest das Transkript und listet, was du tun sollst, "
+                      "sortiert nach Wichtigkeit. Bei Meetings passiert das automatisch.",
+                xalign=0, wrap=True)
+            hint.add_css_class("dimmed")
+            box.append(hint)
+            return
+        tasks = data.get("tasks", [])
+        mine = [x for x in tasks if x.get("mine", True)]
+        others = [x for x in tasks if not x.get("mine", True)]
+        if not mine:
+            none = Gtk.Label(label="Keine Aufgaben für dich gefunden.", xalign=0)
+            none.add_css_class("dimmed")
+            box.append(none)
+        for prio, label, tone in self.PRIORITIES:
+            items = [x for x in mine if x.get("priority") == prio]
+            if not items:
+                continue
+            open_n = sum(1 for x in items if not x.get("done"))
+            group = Adw.PreferencesGroup(title=label,
+                                         description=f"{open_n} offen" if open_n else "alles erledigt")
+            for task in items:
+                group.add(self._task_row(base, data, task, tone))
+            box.append(group)
+        if others:
+            group = Adw.PreferencesGroup(title="Aufgaben anderer",
+                                         description="Zur Info: was andere übernommen haben")
+            for task in others:
+                group.add(self._task_row(base, data, task, "dimmed"))
+            box.append(group)
+
+    def _task_row(self, base, data, task, tone) -> Gtk.Widget:
+        row = Adw.ActionRow(title=GLib.markup_escape_text(str(task.get("task", ""))))
+        bits = []
+        if task.get("from"):
+            bits.append(f"von {task['from']}")
+        if not task.get("mine", True) and task.get("owner"):
+            bits.append(f"macht {task['owner']}")
+        if task.get("due"):
+            bits.append(str(task["due"]))
+        if task.get("time"):
+            bits.append(str(task["time"]).strip("[]"))
+        if bits:
+            row.set_subtitle(GLib.markup_escape_text(" · ".join(bits)))
+        check = Gtk.CheckButton(active=bool(task.get("done")), valign=Gtk.Align.CENTER)
+        check.connect("toggled", lambda c: self._toggle_task(base, data, task, c.get_active()))
+        row.add_prefix(check)
+        row.set_activatable_widget(check)
+        dot = Gtk.Label(label="●", valign=Gtk.Align.CENTER)
+        dot.add_css_class(tone)
+        row.add_suffix(dot)
+        if task.get("done"):
+            row.add_css_class("dimmed")
+        return row
+
+    def _toggle_task(self, base, data, task, done: bool) -> None:
+        task["done"] = bool(done)
+        try:
+            atomic_write(RECORDINGS_DIR / f"{base}.tasks.json",
+                         json.dumps(data, ensure_ascii=False, indent=2))
+        except Exception as exc:
+            self._toast(f"Speichern fehlgeschlagen: {exc}")
+        GLib.idle_add(lambda: (self._load_tasks(base), False)[1])
+
+    def _run_tasks(self, base) -> None:
+        self._detail["tasks_busy"] = True
+        self._load_tasks(base)
+        self._toast("Suche Aufgaben …")
+
+        def work():
+            r = recorder_call("tasks", base, timeout=900)
+            GLib.idle_add(done, r)
+
+        def done(r):
+            if self._detail_base == base:
+                self._detail["tasks_busy"] = False
+                self._load_tasks(base)
+            if "error" in r:
+                self._toast(f"Aufgaben: {r['error']}")
+            else:
+                self._toast(f"{r.get('mine', 0)} Aufgaben für dich gefunden ✓")
+            return False
+        threading.Thread(target=work, daemon=True).start()
+
+    def organize_all(self) -> None:
+        """Let the AI file every recording: kind, title, folder."""
+        self._toast("Ordne alle Aufnahmen ein … (läuft im Hintergrund)")
+
+        def work():
+            r = recorder_call("organize", "--all", timeout=3600)
+            GLib.idle_add(done, r)
+
+        def done(r):
+            if "error" in r and not r.get("organized"):
+                self._toast(f"Einordnen fehlgeschlagen: {r['error']}")
+            else:
+                self._toast(f"{r.get('organized', 0)} von {r.get('total', 0)} Aufnahmen eingeordnet ✓")
+            self.refresh()
+            return False
+        threading.Thread(target=work, daemon=True).start()
+
     def _load_detail_content(self, base):
         if self._detail_base != base or not self._detail:
             return
@@ -4033,6 +4186,7 @@ class RecorderView(Gtk.Box):
         self._load_speakers(base)
 
         self._load_notes(base)
+        self._load_tasks(base)
         # search/copy/KI only make sense once a transcript exists
         for key in ("search_toggle", "copy_btn", "ki_btn"):
             widget = self._detail.get(key)
@@ -4429,6 +4583,33 @@ class PrefsDialog(Adw.PreferencesDialog):
         page2 = Adw.PreferencesPage(title="KI & Kontext", icon_name="text-editor-symbolic")
         self.add(page2)
         self._attach_banner(page2)
+
+        # Which AI does the text work: local Ollama or Claude via the
+        # subscription-logged-in Claude CLI (as in aktenpilot, no API key).
+        prov = Adw.PreferencesGroup(
+            title="KI-Anbieter",
+            description="Verbessert Diktate und schreibt Titel, Notizen und Aufgaben. "
+                        "Lokal bleibt alles auf deinem Rechner. Claude nutzt dein "
+                        "Claude-Abo über die Claude-CLI, ohne API-Key.")
+        page2.add(prov)
+        self._prov_opts = [("ollama", "Lokal (Ollama)"), ("claude", "Claude (Abo)")]
+        self.provider_row = self._combo(
+            "Anbieter", self._prov_opts, str(self.config.get("llm_provider", "ollama")))
+        self._bind_combo(self.provider_row, self._prov_opts, "llm_provider")
+        prov.add(self.provider_row)
+        self._claude_opts = list(CLAUDE_MODELS.items())
+        self.claude_model_row = self._combo(
+            "Claude-Modell", self._claude_opts, str(self.config.get("claude_model", "sonnet")))
+        self.claude_model_row.set_subtitle("Gilt für alle KI-Funktionen. Haiku ist am schnellsten.")
+        self._bind_combo(self.claude_model_row, self._claude_opts, "claude_model")
+        prov.add(self.claude_model_row)
+        self.claude_status_row = Adw.ActionRow(title="Claude-CLI", subtitle="wird geprüft …")
+        check = Gtk.Button(label="Prüfen", valign=Gtk.Align.CENTER)
+        check.add_css_class("flat")
+        check.connect("clicked", lambda *_: self._check_claude())
+        self.claude_status_row.add_suffix(check)
+        prov.add(self.claude_status_row)
+        self.provider_row.connect("notify::selected", lambda *_: self._sync_provider_rows())
         mode_group = Adw.PreferencesGroup(
             title="Diktier-Modus",
             description="Bestimmt, wie diktierter Text formuliert wird. "
@@ -4497,23 +4678,24 @@ class PrefsDialog(Adw.PreferencesDialog):
         spk_group.add(self.voices_row)
         self._refresh_voices_row()
         llm = Adw.PreferencesGroup(
-            title="Textverbesserung (Ollama)",
-            description="Optionaler LLM-Schritt: entfernt Füllwörter, korrigiert "
-                        "Grammatik. Kostet ~2–4 s extra. Standard: aus.",
+            title="Textverbesserung beim Diktieren",
+            description="Optionaler KI-Schritt: entfernt Füllwörter, korrigiert "
+                        "Grammatik. Kostet ein paar Sekunden extra. Standard: aus.",
         )
         page2.add(llm)
         self.ollama_row = Adw.SwitchRow(
-            title="Ollama-Nachbearbeitung",
-            subtitle="Braucht laufenden Ollama-Server",
+            title="KI-Nachbearbeitung",
+            subtitle="Nutzt den oben gewählten Anbieter",
         )
         self.ollama_row.set_active(bool(self.config.get("ollama_postprocess", False)))
         self.ollama_row.connect("notify::active", self._on_ollama_toggled)
         llm.add(self.ollama_row)
         # Ollama model as an expander with radio rows: full width for stars
         # (real icons) + note + an installed badge, no dropdown truncation.
-        self.ollama_expander = Adw.ExpanderRow(title="Cleanup-Modell")
+        self.ollama_expander = Adw.ExpanderRow(title="Lokales Modell (Ollama)")
         llm.add(self.ollama_expander)
         self._build_ollama_model_rows()
+        self._sync_provider_rows()
         toggle_cur = str(self.config.get("llm_toggle_key", ""))
         self._llm_toggle_opts = key_options(LLM_TOGGLE_OPTIONS, toggle_cur)
         self.llm_toggle_row = self._combo(
@@ -4619,6 +4801,28 @@ class PrefsDialog(Adw.PreferencesDialog):
             # trigger a reload per entry.
             heavy = any(k in ("model", "backend", "ov_device") for k in changed)
             self._schedule_reload(2000 if heavy else 600)
+
+    def _sync_provider_rows(self) -> None:
+        claude = self._cv(self.provider_row, self._prov_opts) == "claude"
+        self.claude_model_row.set_visible(claude)
+        self.claude_status_row.set_visible(claude)
+        if hasattr(self, "ollama_expander"):
+            self.ollama_expander.set_visible(not claude)
+        if claude:
+            self._check_claude()
+
+    def _check_claude(self) -> None:
+        self.claude_status_row.set_subtitle("wird geprüft …")
+
+        def work():
+            ok, msg = claude_status()
+            GLib.idle_add(self._show_claude_status, ok, msg)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_claude_status(self, ok: bool, msg: str) -> bool:
+        self.claude_status_row.set_subtitle(
+            f"✓ {msg} · angemeldet über dein Abo" if ok else msg)
+        return False
 
     def _bind_combo(self, row: Adw.ComboRow, options: list, key: str) -> None:
         row.connect(
@@ -5307,6 +5511,11 @@ class SettingsWindow(Adw.ApplicationWindow):
                                     "— oder Datei einfach aufs Fenster ziehen")
         rec_import.connect("clicked", lambda *_: self.recorder._open_import_dialog())
         self._rec_actions.append(rec_import)
+        rec_sort = Gtk.Button(icon_name="starred-symbolic")
+        rec_sort.add_css_class("flat")
+        rec_sort.set_tooltip_text("Alle Aufnahmen automatisch einordnen: Art, Titel, Ordner")
+        rec_sort.connect("clicked", lambda *_: self.recorder.organize_all())
+        self._rec_actions.append(rec_sort)
         rec_opts = Gtk.Button(icon_name="emblem-system-symbolic")
         rec_opts.add_css_class("flat")
         rec_opts.set_tooltip_text("Aufnahme-Optionen — Geräte, Modell, Automatik")

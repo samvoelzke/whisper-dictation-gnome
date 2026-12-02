@@ -392,5 +392,84 @@ class TestFolders(unittest.TestCase):
         self.assertEqual(recorder.normalize_folder("Fuhrmann"), "Fuhrmann")
 
 
+class TestOrganizeAndTasks(unittest.TestCase):
+    """Auto-filing and task extraction with a fake AI (no network)."""
+    def setUp(self):
+        import importlib
+        import json as _json
+        import tempfile
+        self.recorder = importlib.import_module("recorder")
+        self.tmp = Path(tempfile.mkdtemp())
+        self._orig_dir = self.recorder.RECORDINGS_DIR
+        self._orig_llm = self.recorder.llm_chat
+        self.recorder.RECORDINGS_DIR = self.tmp
+        self.json = _json
+        (self.tmp / "r1.meta.json").write_text(_json.dumps({"title": "WhatsApp Audio 2026-09-23"}))
+        (self.tmp / "r1.txt").write_text(
+            "[00:00] Ich: Wo stehen wir beim Release vom ERP?\n\n"
+            "[00:06] Björn: Bitte schick mir bis Freitag die Kalkulation, das ist dringend. "
+            "Und wenn du Zeit hast, schau dir noch das Dashboard an.\n")
+
+    def tearDown(self):
+        self.recorder.RECORDINGS_DIR = self._orig_dir
+        self.recorder.llm_chat = self._orig_llm
+
+    def test_organize_sets_kind_title_folder(self):
+        self.recorder.llm_chat = lambda *a, **k: {
+            "kind": "meeting", "title": "ERP-Release und Kalkulation", "folder": "Fuhrmann"}
+        r = self.recorder.organize_recording("r1", {})
+        meta = self.json.loads((self.tmp / "r1.meta.json").read_text())
+        self.assertEqual(meta["kind"], "meeting")
+        self.assertEqual(meta["title"], "ERP-Release und Kalkulation")
+        self.assertEqual(meta["folder"], "Fuhrmann")
+        self.assertEqual(set(r["changes"]), {"kind", "title", "folder"})
+
+    def test_organize_keeps_user_title_and_folder(self):
+        (self.tmp / "r1.meta.json").write_text(self.json.dumps({
+            "title": "Mein Titel", "title_source": "user",
+            "folder": "Privat", "folder_source": "user"}))
+        self.recorder.llm_chat = lambda *a, **k: {
+            "kind": "meeting", "title": "Anderer Titel", "folder": "Fuhrmann"}
+        self.recorder.organize_recording("r1", {}, force=True)
+        meta = self.json.loads((self.tmp / "r1.meta.json").read_text())
+        self.assertEqual(meta["title"], "Mein Titel")
+        self.assertEqual(meta["folder"], "Privat")
+        self.assertEqual(meta["kind"], "meeting")
+
+    def test_tasks_dedupe_and_keep_done(self):
+        answer = {"tasks": [
+            {"task": "Kalkulation an Björn schicken", "priority": "hoch", "mine": True,
+             "owner": "Ich", "from": "Björn", "due": "bis Freitag", "time": "[00:06]"},
+            {"task": "Kalkulation an Björn schicken", "priority": "hoch", "mine": True,
+             "owner": "Ich", "from": "Björn", "due": "", "time": ""},
+            {"task": "Dashboard ansehen", "priority": "niedrig", "mine": True,
+             "owner": "Ich", "from": "Björn", "due": "", "time": ""}]}
+        self.recorder.llm_chat = lambda *a, **k: answer
+        r = self.recorder.extract_tasks("r1", {})
+        self.assertEqual(r["tasks"], 2)
+        path = self.tmp / "r1.tasks.json"
+        data = self.json.loads(path.read_text())
+        data["tasks"][0]["done"] = True
+        path.write_text(self.json.dumps(data))
+        self.recorder.extract_tasks("r1", {})  # re-run keeps the tick
+        again = self.json.loads(path.read_text())
+        self.assertTrue(again["tasks"][0]["done"])
+        self.assertEqual(again["tasks"][1]["priority"], "niedrig")
+
+
+class TestLlmPrompt(unittest.TestCase):
+    def test_messages_to_prompt_keeps_examples(self):
+        sysmsg, user = common._messages_to_prompt([
+            {"role": "system", "content": "S"},
+            {"role": "user", "content": "a"}, {"role": "assistant", "content": "b"},
+            {"role": "user", "content": "echt"}])
+        self.assertEqual(sysmsg, "S")
+        self.assertIn("<Beispiel-Eingabe>", user)
+        self.assertTrue(user.endswith("<Eingabe>\necht\n</Eingabe>"))
+
+    def test_parse_json_answer(self):
+        self.assertEqual(common.parse_json_answer('Klar:\n```json\n{"a": 1}\n```'), {"a": 1})
+
+
 if __name__ == "__main__":
     unittest.main()

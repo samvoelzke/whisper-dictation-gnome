@@ -83,6 +83,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "Deployment, Bug, Backend, Repository, Meeting."
     ),
     "ollama_postprocess": False,
+    # Which AI answers all text features (cleanup, notes, tasks, titles):
+    # "ollama" = local model, "claude" = Claude via the logged-in Claude CLI
+    # (your Claude subscription, no API key). claude_model: haiku|sonnet|opus.
+    "llm_provider": "ollama",
+    "claude_model": "sonnet",
     "ollama_model": "qwen2.5:7b",
     "ollama_host": "http://localhost:11434",
     # Optional override for the built-in cleanup system prompt ("" = default).
@@ -559,6 +564,118 @@ def ollama_chat(cfg: dict[str, Any], messages: list[dict[str, str]], *,
         parsed = json.loads(resp.read())
     raw = str(parsed.get("message", {}).get("content", ""))
     return re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
+
+
+# ── Claude via the Claude CLI (subscription login, no API key) ───────────────
+# Same approach as aktenpilot: `claude -p` headless, JSON envelope, one turn,
+# no tools, no session files. The prompt goes in on stdin, so long
+# transcripts never hit the 128 KB per-argument limit.
+
+CLAUDE_MODELS = {
+    "haiku": "Haiku · schnell",
+    "sonnet": "Sonnet · ausgewogen",
+    "opus": "Opus · beste Qualität",
+}
+
+
+def claude_cli_path() -> str | None:
+    import shutil
+    found = shutil.which("claude")
+    if found:
+        return found
+    home = Path.home()
+    for cand in (home / ".local/bin/claude", home / ".claude/local/claude",
+                 home / ".npm-global/bin/claude", home / ".bun/bin/claude",
+                 home / ".volta/bin/claude", home / ".asdf/shims/claude"):
+        if cand.exists() and os.access(cand, os.X_OK):
+            return str(cand)
+    return None
+
+
+def claude_status(timeout: int = 10) -> tuple[bool, str]:
+    """(usable, human message) — CLI present and answering."""
+    path = claude_cli_path()
+    if path is None:
+        return False, "Claude-CLI nicht gefunden (installieren und einmal „claude“ starten zum Anmelden)"
+    try:
+        out = subprocess.run([path, "--version"], capture_output=True, text=True,
+                             timeout=timeout, check=False)
+    except Exception as exc:  # noqa: BLE001
+        return False, f"Claude-CLI startet nicht: {exc}"
+    if out.returncode != 0:
+        return False, (out.stderr or out.stdout).strip()[:160] or "Claude-CLI meldet einen Fehler"
+    return True, f"Claude-CLI {out.stdout.strip()}"
+
+
+def claude_chat(cfg: dict[str, Any], system: str, user: str, *, timeout: int = 300,
+                json_schema: dict | None = None):
+    """One headless Claude call. Returns the text, or the parsed object
+    when json_schema is given."""
+    path = claude_cli_path()
+    if path is None:
+        raise RuntimeError("Claude-CLI nicht gefunden. Installieren und einmal "
+                           "„claude“ im Terminal starten, um dich mit deinem Abo anzumelden.")
+    model = str(cfg.get("claude_model", "sonnet"))
+    base = [path, "-p", "--output-format", "json", "--permission-mode", "dontAsk",
+            "--model", model, "--max-turns", "1", "--no-session-persistence"]
+    if system:
+        base += ["--append-system-prompt", system]
+    if json_schema is not None:
+        base += ["--json-schema", json.dumps(json_schema)]
+
+    def run(extra: list[str]):
+        return subprocess.run(base + extra, input=user, capture_output=True, text=True,
+                              timeout=timeout, check=False)
+    out = run(["--safe-mode"])
+    if out.returncode != 0 and "safe-mode" in (out.stderr or ""):
+        out = run([])  # older CLI without --safe-mode
+    if out.returncode != 0:
+        raise RuntimeError(f"Claude-CLI Fehler {out.returncode}: "
+                           f"{(out.stderr or out.stdout).strip()[:300]}")
+    env = json.loads(out.stdout or "{}")
+    if env.get("is_error"):
+        raise RuntimeError(f"Claude meldet einen Fehler: {str(env.get('result', ''))[:300]}")
+    if json_schema is not None:
+        data = env.get("structured_output")
+        if data is None:  # fall back to parsing the text answer
+            data = parse_json_answer(str(env.get("result", "")))
+        return data
+    return str(env.get("result", "")).strip()
+
+
+def parse_json_answer(text: str):
+    """First JSON object/array in a model answer (tolerates ```json fences)."""
+    import re
+    m = re.search(r"(\{.*\}|\[.*\])", text, re.DOTALL)
+    if not m:
+        raise ValueError("Keine JSON-Antwort erhalten")
+    return json.loads(m.group(1))
+
+
+def _messages_to_prompt(messages: list[dict[str, str]]) -> tuple[str, str]:
+    """Chat messages -> (system, user) for single-turn providers. Few-shot
+    pairs are kept as labelled examples in front of the real input."""
+    system = "\n\n".join(m["content"] for m in messages if m.get("role") == "system")
+    rest = [m for m in messages if m.get("role") != "system"]
+    if len(rest) == 1:
+        return system, rest[0]["content"]
+    parts = []
+    for m in rest[:-1]:
+        tag = "Beispiel-Eingabe" if m.get("role") == "user" else "Beispiel-Ausgabe"
+        parts.append(f"<{tag}>\n{m['content']}\n</{tag}>")
+    parts.append(f"<Eingabe>\n{rest[-1]['content']}\n</Eingabe>")
+    return system, "\n\n".join(parts)
+
+
+def llm_chat(cfg: dict[str, Any], messages: list[dict[str, str]], *,
+             temperature: float = 0.3, timeout: int = 300, think: bool = False,
+             json_schema: dict | None = None):
+    """Chat with whichever AI the user picked (Settings → KI-Anbieter)."""
+    if str(cfg.get("llm_provider", "ollama")) == "claude":
+        system, user = _messages_to_prompt(messages)
+        return claude_chat(cfg, system, user, timeout=timeout, json_schema=json_schema)
+    text = ollama_chat(cfg, messages, temperature=temperature, timeout=timeout, think=think)
+    return parse_json_answer(text) if json_schema is not None else text
 
 
 # ── Clipboard managers ───────────────────────────────────────────────────────
