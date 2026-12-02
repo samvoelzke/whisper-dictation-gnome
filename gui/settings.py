@@ -686,6 +686,35 @@ def install_app_css() -> None:
         .spk-chip-me:hover {
           background: alpha(@accent_bg_color, 0.22);
         }
+        .head-record {
+          color: #e01b24;
+        }
+        .player-pill {
+          padding: 3px 12px 3px 3px;
+          border-radius: 9999px;
+          background: alpha(@window_fg_color, 0.05);
+        }
+        .play-btn {
+          background: @accent_bg_color;
+          color: @accent_fg_color;
+        }
+        .player-time {
+          margin-left: 8px;
+          font-size: 0.92em;
+          opacity: 0.75;
+        }
+        .player-scrub {
+          padding: 0;
+          margin: 0 0 0 40px;
+        }
+        .player-scrub trough {
+          min-height: 3px;
+        }
+        .player-scrub slider {
+          min-width: 12px;
+          min-height: 12px;
+          margin: -5px;
+        }
         /* Recording detail: calm header, AI first */
         .detail-title {
           font-size: 1.75em;
@@ -3244,45 +3273,105 @@ class RecorderView(Gtk.Box):
         # — KI: conversation drawer + the composer (always at hand)
         box.append(self._build_ai_bar(base))
 
-        # slim bottom player bar (podcast style): Kapitel · −10 s · Player · +10 s
+        # Player: a small pill in the header (play · time) instead of a bar
+        # at the bottom. Once playback starts, ±10 s appear and a slim
+        # scrubber line slides in under the title. Space = play/pause.
         if audio_path.exists():
-            pbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-            pbar.add_css_class("player-bar")
+            pill = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2,
+                           valign=Gtk.Align.START)
+            pill.add_css_class("player-pill")
+            pill.set_margin_top(2)
             if hasattr(Gtk, "MediaControls"):
-                # Native seekable player (play/pause, scrubbing, volume) with
-                # ±10 s jump buttons — for navigating hour-long lectures.
-                self._media = Gtk.MediaFile.new_for_filename(str(audio_path))
-                controls = Gtk.MediaControls(media_stream=self._media)
-                controls.set_hexpand(True)
-                back10 = Gtk.Button(icon_name="media-seek-backward-symbolic",
-                                    valign=Gtk.Align.CENTER)
+                media = Gtk.MediaFile.new_for_filename(str(audio_path))
+                self._media = media
+                back10 = Gtk.Button(icon_name="media-seek-backward-symbolic", visible=False)
                 back10.add_css_class("flat")
-                back10.set_tooltip_text("10 Sekunden zurück")
+                back10.add_css_class("circular")
+                back10.set_tooltip_text("10 Sekunden zurück (←)")
                 back10.connect("clicked", lambda *_: self._seek_relative(-10))
-                fwd10 = Gtk.Button(icon_name="media-seek-forward-symbolic",
-                                   valign=Gtk.Align.CENTER)
+                play = Gtk.Button(icon_name="media-playback-start-symbolic")
+                play.add_css_class("circular")
+                play.add_css_class("play-btn")
+                play.set_tooltip_text("Abspielen (Leertaste)")
+                play.connect("clicked", lambda *_: self._toggle_media())
+                fwd10 = Gtk.Button(icon_name="media-seek-forward-symbolic", visible=False)
                 fwd10.add_css_class("flat")
-                fwd10.set_tooltip_text("10 Sekunden vor")
+                fwd10.add_css_class("circular")
+                fwd10.set_tooltip_text("10 Sekunden vor (→)")
                 fwd10.connect("clicked", lambda *_: self._seek_relative(10))
-                pbar.append(back10)
-                pbar.append(controls)
-                pbar.append(fwd10)
+                total = float(meta.get("duration_seconds", 0) or 0)
+
+                def fmt(sec: float) -> str:
+                    sec = max(0, int(sec))
+                    h, rem = divmod(sec, 3600)
+                    m, ss = divmod(rem, 60)
+                    return f"{h}:{m:02d}:{ss:02d}" if h else f"{m}:{ss:02d}"
+                time_lbl = Gtk.Label(label=f"0:00 / {fmt(total)}")
+                time_lbl.add_css_class("numeric")
+                time_lbl.add_css_class("player-time")
+                pill.append(back10)
+                pill.append(play)
+                pill.append(fwd10)
+                pill.append(time_lbl)
+
+                scrub = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0,
+                                                 max(1.0, total), 1.0)
+                scrub.set_draw_value(False)
+                scrub.set_hexpand(True)
+                scrub.add_css_class("player-scrub")
+                scrub.connect("change-value", lambda _s, _sc, val: (
+                    media.seek(int(max(0.0, val) * 1_000_000)), False)[1])
+                scrub_rev = Gtk.Revealer(
+                    transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN,
+                    reveal_child=False)
+                scrub_rev.set_child(scrub)
+                self._detail["scrub_rev"] = scrub_rev
+
+                def on_time(*_a):
+                    pos = media.get_timestamp() / 1_000_000
+                    dur = media.get_duration() / 1_000_000 or total
+                    time_lbl.set_label(f"{fmt(pos)} / {fmt(dur)}")
+                    if dur > 0:
+                        scrub.get_adjustment().set_upper(dur)
+                    scrub.set_value(pos)
+
+                def on_playing(*_a):
+                    playing = media.get_playing()
+                    play.set_icon_name("media-playback-pause-symbolic" if playing
+                                       else "media-playback-start-symbolic")
+                    play.set_tooltip_text("Pause (Leertaste)" if playing
+                                          else "Abspielen (Leertaste)")
+                    if playing:
+                        back10.set_visible(True)
+                        fwd10.set_visible(True)
+                        scrub_rev.set_reveal_child(True)
+                media.connect("notify::timestamp", on_time)
+                media.connect("notify::duration", on_time)
+                media.connect("notify::playing", on_playing)
             else:
                 # Fallback without a GStreamer GTK backend: simple ffplay toggle.
-                play_btn = Gtk.Button(icon_name="media-playback-start-symbolic",
-                                      valign=Gtk.Align.CENTER)
+                play_btn = Gtk.Button(icon_name="media-playback-start-symbolic")
                 play_btn.set_tooltip_text("Abspielen")
-                play_btn.add_css_class("flat")
-                play_lbl = Gtk.Label(label="", hexpand=True, xalign=0)
+                play_btn.add_css_class("circular")
+                play_btn.add_css_class("play-btn")
+                play_lbl = Gtk.Label(label="")
                 play_lbl.add_css_class("numeric")
-                play_lbl.add_css_class("dimmed")
+                play_lbl.add_css_class("player-time")
                 play_btn.connect("clicked",
                                  lambda *_: self._toggle_play(base, play_btn, play_lbl))
-                pbar.append(play_btn)
-                pbar.append(play_lbl)
+                pill.append(play_btn)
+                pill.append(play_lbl)
                 self._detail["play_btn"] = play_btn
                 self._detail["play_lbl"] = play_lbl
-            box.append(pbar)
+            head.insert_child_after(pill, title_box)
+            rev = self._detail.get("scrub_rev")
+            if rev is not None:
+                box.insert_child_after(rev, head)
+
+            keys = Gtk.EventControllerKey()
+            keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+            keys.connect("key-pressed", self._on_detail_key)
+            clamp.add_controller(keys)
 
         page = Adw.NavigationPage(title=current_title, child=clamp)
         self._detail["page"] = page
@@ -3365,6 +3454,31 @@ class RecorderView(Gtk.Box):
         self._media.seek(max(0, int(seconds * 1_000_000)))
         if not self._media.get_playing():
             self._media.play()
+
+    def _toggle_media(self) -> None:
+        if self._media is None:
+            return
+        if self._media.get_playing():
+            self._media.pause()
+        else:
+            self._media.play()
+
+    def _on_detail_key(self, _ctrl, keyval, _code, state) -> bool:
+        """Space = play/pause, ←/→ = ±10 s, unless you are typing."""
+        if self._media is None or state & (Gdk.ModifierType.CONTROL_MASK
+                                           | Gdk.ModifierType.ALT_MASK):
+            return False
+        root = self.get_root()
+        focus = root.get_focus() if root is not None else None
+        if isinstance(focus, (Gtk.Text, Gtk.TextView, Gtk.Editable)):
+            return False
+        if keyval == Gdk.KEY_space:
+            self._toggle_media()
+            return True
+        if keyval in (Gdk.KEY_Left, Gdk.KEY_Right) and self._media.get_timestamp() > 0:
+            self._seek_relative(-10 if keyval == Gdk.KEY_Left else 10)
+            return True
+        return False
 
     def _seek_relative(self, delta: float) -> None:
         if self._media is None:
@@ -6313,7 +6427,10 @@ class SettingsWindow(Adw.ApplicationWindow):
 
         # Layout: a sidebar (areas, folders, record button) next to the
         # content. Narrow windows collapse it into one column (HIG pattern).
-        self.split = Adw.NavigationSplitView()
+        # OverlaySplitView: the sidebar can be folded away (button or F9);
+        # narrow windows show it as an overlay.
+        self._overlay_split = hasattr(Adw, "OverlaySplitView")
+        self.split = Adw.OverlaySplitView() if self._overlay_split else Adw.NavigationSplitView()
         self.split.set_min_sidebar_width(230)
         self.split.set_max_sidebar_width(280)
         self.toasts.set_child(self.split)
@@ -6325,18 +6442,41 @@ class SettingsWindow(Adw.ApplicationWindow):
         header.add_css_class("flat")
         header.set_title_widget(Gtk.Box())  # the page itself carries the title
         toolbar.add_top_bar(header)
+        # shown only while the sidebar is folded away: unfold + record
+        self._show_side_btn = Gtk.Button(icon_name="sidebar-show-symbolic")
+        self._show_side_btn.add_css_class("flat")
+        self._show_side_btn.set_tooltip_text("Seitenleiste einblenden (F9)")
+        self._show_side_btn.connect("clicked", lambda *_: self._set_sidebar(True))
+        header.pack_start(self._show_side_btn)
+        self._head_rec_btn = Gtk.Button(icon_name="media-record-symbolic")
+        self._head_rec_btn.add_css_class("flat")
+        self._head_rec_btn.add_css_class("head-record")
+        self._head_rec_btn.set_tooltip_text("Neue Aufnahme")
+        self._head_rec_btn.connect("clicked", lambda *_: self._on_side_record())
+        header.pack_start(self._head_rec_btn)
         self.stack = Adw.ViewStack()
         if hasattr(self.stack, "set_enable_transitions"):
             self.stack.set_enable_transitions(True)  # subtle crossfade between views
         toolbar.set_content(self.stack)
-        self._content_page = Adw.NavigationPage(title="Diktieren", child=toolbar)
-        self.split.set_content(self._content_page)
+        if self._overlay_split:
+            # (title holder only: the OverlaySplitView takes the toolbar itself)
+            self._content_page = Adw.NavigationPage(title="Diktieren")
+            self.split.set_content(toolbar)
+        else:
+            self._content_page = Adw.NavigationPage(title="Diktieren", child=toolbar)
+            self.split.set_content(self._content_page)
 
         # ── sidebar ───────────────────────────────────────────────────────
         side_tb = Adw.ToolbarView()
         side_head = Adw.HeaderBar()
         side_head.add_css_class("flat")
         side_head.set_title_widget(Adw.WindowTitle(title="Whisper Dictation"))
+        if self._overlay_split:
+            hide_side = Gtk.Button(icon_name="sidebar-show-symbolic")
+            hide_side.add_css_class("flat")
+            hide_side.set_tooltip_text("Seitenleiste ausblenden (F9)")
+            hide_side.connect("clicked", lambda *_: self._set_sidebar(False))
+            side_head.pack_start(hide_side)
         side_tb.add_top_bar(side_head)
         side_scroll = Gtk.ScrolledWindow(vexpand=True)
         side_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -6371,7 +6511,13 @@ class SettingsWindow(Adw.ApplicationWindow):
         self._source_drop.connect("notify::selected", self._on_side_source)
         bottom.append(self._source_drop)
         side_tb.add_bottom_bar(bottom)
-        self.split.set_sidebar(Adw.NavigationPage(title="Whisper Dictation", child=side_tb))
+        if self._overlay_split:
+            self.split.set_sidebar(side_tb)
+            self.split.set_show_sidebar(bool(self.config.get("sidebar_visible", True)))
+            self.split.connect("notify::show-sidebar", lambda *_: self._sync_sidebar_buttons())
+            self.split.connect("notify::collapsed", lambda *_: self._sync_sidebar_buttons())
+        else:
+            self.split.set_sidebar(Adw.NavigationPage(title="Whisper Dictation", child=side_tb))
 
         try:
             bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 640sp"))
@@ -6379,6 +6525,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             self.add_breakpoint(bp)
         except Exception:
             pass
+        self._sync_sidebar_buttons()
 
         menu = Gio.Menu()
         section = Gio.Menu()
@@ -6427,6 +6574,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             ("log", self._on_log), ("diagnose", self._on_diagnose),
             ("about", self._on_about), ("search", self._on_search),
             ("record", self._on_record_accel),
+            ("toggle-sidebar", self._toggle_sidebar),
             ("organize-all", lambda *_: self.recorder.organize_all()),
             ("rediarize-all", lambda *_: self.recorder.rediarize_all()),
             ("view1", lambda *_: self._show_view("werkbank")),
@@ -6596,7 +6744,30 @@ class SettingsWindow(Adw.ApplicationWindow):
         elif kind == "folder":
             self.recorder.set_folder_filter(value)
             self.stack.set_visible_child_name("rekorder")
-        self.split.set_show_content(True)
+        if not self._overlay_split:
+            self.split.set_show_content(True)
+        elif self.split.get_collapsed():
+            self.split.set_show_sidebar(False)
+
+    def _set_sidebar(self, show: bool) -> None:
+        if not self._overlay_split:
+            return
+        self.split.set_show_sidebar(show)
+        if not self.split.get_collapsed():  # remember the user's choice
+            cfg = load_config()
+            cfg["sidebar_visible"] = bool(show)
+            save_config(cfg)
+
+    def _toggle_sidebar(self, *_a) -> None:
+        if self._overlay_split:
+            self._set_sidebar(not self.split.get_show_sidebar())
+
+    def _sync_sidebar_buttons(self) -> None:
+        hidden = self._overlay_split and not self.split.get_show_sidebar()
+        if not self._overlay_split:
+            hidden = False
+        self._show_side_btn.set_visible(bool(hidden))
+        self._head_rec_btn.set_visible(bool(hidden))
 
     def _new_folder_dialog(self, parent: str | None = None) -> None:
         sel = getattr(self._nav.get_selected_row(), "_target", None)
@@ -6658,6 +6829,9 @@ class SettingsWindow(Adw.ApplicationWindow):
         else:
             self._side_rec_btn.remove_css_class("record-live")
         self._source_drop.set_sensitive(not live)
+        self._head_rec_btn.set_icon_name(
+            "media-playback-stop-symbolic" if live else "media-record-symbolic")
+        self._head_rec_btn.set_tooltip_text("Aufnahme beenden" if live else "Neue Aufnahme")
 
     def _on_side_source(self, drop, _p) -> None:
         value = self._source_values[drop.get_selected()]
@@ -7076,6 +7250,7 @@ class WhisperDictationApp(Adw.Application):
             "win.prefs": ["<primary>comma"],
             "win.search": ["<primary>f"],
             "win.record": ["<primary>r"],
+            "win.toggle-sidebar": ["F9"],
             "win.view1": ["<primary>1"],
             "win.view2": ["<primary>2"],
             "win.view3": ["<primary>3"],
