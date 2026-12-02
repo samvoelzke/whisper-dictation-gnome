@@ -716,6 +716,16 @@ def install_app_css() -> None:
           min-height: 12px;
           margin: -5px;
         }
+        .task-ai-pane {
+          background: linear-gradient(160deg, alpha(@accent_bg_color, 0.06),
+                                      alpha(#9141ac, 0.05));
+          border-left: 1px solid alpha(@borders, 0.5);
+        }
+        .task-source {
+          padding: 16px 18px;
+          border-radius: 16px;
+          background: alpha(@window_fg_color, 0.04);
+        }
         .assistant-spark {
           font-size: 2.6em;
           color: @accent_color;
@@ -5733,14 +5743,17 @@ def open_task_dialog(parent: Gtk.Widget, item: dict, *, on_changed, open_cb,
     from (jump into the recording), and work on it with the AI, which reads
     the source and the long-term memory. The conversation stays with the task."""
     task = item["task"]
-    dlg = Adw.Dialog(title="Aufgabe", content_width=720, content_height=780)
+    # Wide two-pane sheet: the task on the left, the AI working on it on the
+    # right (stacked on narrow windows).
+    dlg = Adw.Dialog(title="", content_width=1120, content_height=840)
     tb = Adw.ToolbarView()
     hb = Adw.HeaderBar()
+    hb.add_css_class("flat")
     tb.add_top_bar(hb)
     scroller = Gtk.ScrolledWindow(vexpand=True)
     scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_top=6,
-                  margin_bottom=18, margin_start=22, margin_end=22)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=22, margin_top=4,
+                  margin_bottom=24, margin_start=32, margin_end=28)
     scroller.set_child(box)
 
     def save() -> None:
@@ -5781,21 +5794,22 @@ def open_task_dialog(parent: Gtk.Widget, item: dict, *, on_changed, open_cb,
         src_bits.append(f"von {task['from']}")
     if not task.get("mine", True) and task.get("owner"):
         src_bits.append(f"macht {task['owner']}")
-    meta_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+    meta_row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+    meta_row.add_css_class("task-source")
     meta = Gtk.Label(label=" · ".join(src_bits), xalign=0, wrap=True, hexpand=True)
-    meta.add_css_class("dimmed")
     meta_row.append(meta)
     stamp = str(task.get("time") or "").strip("[]")
     if item["source"] == "recording":
         secs = RecorderView._ts_to_seconds(f"[{stamp}]") if stamp else None
-        jump = Gtk.Button(label=f"▶ Stelle anhören ({stamp})" if secs is not None
-                          else "Aufnahme öffnen")
-        jump.add_css_class("ai-chip")
+        jump = Gtk.Button(label=f"▶  Stelle anhören · {stamp}" if secs is not None
+                          else "Aufnahme öffnen", halign=Gtk.Align.START)
+        jump.add_css_class("pill")
+        jump.add_css_class("ai-action")
         jump.connect("clicked", lambda *_: (dlg.force_close(), open_cb(item["ref"], secs)))
         meta_row.append(jump)
     elif item["source"] == "inbox":
-        show = Gtk.Button(label="✉ Nachricht ansehen")
-        show.add_css_class("ai-chip")
+        show = Gtk.Button(label="✉  Nachricht ansehen", halign=Gtk.Align.START)
+        show.add_css_class("pill")
         show.connect("clicked", lambda *_: open_inbox_item(parent, item["ref"]))
         meta_row.append(show)
     box.append(meta_row)
@@ -5838,13 +5852,26 @@ def open_task_dialog(parent: Gtk.Widget, item: dict, *, on_changed, open_cb,
     prio_row.connect("notify::selected", apply_edits)
     dlg.connect("closed", apply_edits)
 
-    # AI on this task
-    ai_head = Gtk.Label(label="✦  MIT DER KI ERLEDIGEN", xalign=0)
+    # AI on this task (right pane)
+    ai_pane = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+    ai_pane.add_css_class("task-ai-pane")
+    ai_head = Gtk.Label(label="✦  MIT DER KI ERLEDIGEN", xalign=0, margin_top=18,
+                        margin_start=28, margin_bottom=6)
     ai_head.add_css_class("ai-eyebrow")
-    box.append(ai_head)
-    thread = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
-    box.append(thread)
-    chips = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+    ai_pane.append(ai_head)
+    ai_scroller = Gtk.ScrolledWindow(vexpand=True)
+    ai_scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    thread = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_start=28,
+                     margin_end=28, margin_top=8, margin_bottom=12)
+    ai_scroller.set_child(thread)
+    ai_pane.append(ai_scroller)
+    intro = Gtk.Label(
+        label="Die KI kennt die Stelle, an der die Aufgabe entstanden ist, "
+              "und alles, was sie sich über deine Arbeit gemerkt hat.",
+        xalign=0, wrap=True, margin_start=28, margin_end=28)
+    intro.add_css_class("dimmed")
+    chips = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, margin_start=28,
+                    margin_end=28, margin_bottom=6)
     for label, prompt in (("Wie gehe ich das an?",
                            "Wie gehe ich diese Aufgabe konkret an? Gib mir die Schritte."),
                           ("Was wurde dazu gesagt?",
@@ -5857,7 +5884,6 @@ def open_task_dialog(parent: Gtk.Widget, item: dict, *, on_changed, open_cb,
         b.add_css_class("ai-chip")
         b.connect("clicked", lambda _b, q=prompt, t=label: ask(q, t))
         chips.append(b)
-    box.append(chips)
 
     def add_item(question: str, label: str = ""):
         it = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -5878,6 +5904,7 @@ def open_task_dialog(parent: Gtk.Widget, item: dict, *, on_changed, open_cb,
         row.append(col)
         it.append(row)
         thread.append(it)
+        intro.set_visible(False)
         return a, col
 
     def fill(a, col, answer: str, error=False):
@@ -5914,8 +5941,8 @@ def open_task_dialog(parent: Gtk.Widget, item: dict, *, on_changed, open_cb,
     send.add_css_class("circular")
     send.add_css_class("ai-send")
     comp.append(send)
-    bottom = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_start=22, margin_end=22,
-                     margin_bottom=16, margin_top=8)
+    bottom = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_start=24, margin_end=24,
+                     margin_bottom=20, margin_top=6)
     bottom.append(comp)
     busy = {"on": False}
 
@@ -5928,8 +5955,8 @@ def open_task_dialog(parent: Gtk.Widget, item: dict, *, on_changed, open_cb,
             entry.set_text("")
         send.set_sensitive(False)
         a, col = add_item(q, label)
-        GLib.timeout_add(150, lambda: (scroller.get_vadjustment().set_value(
-            scroller.get_vadjustment().get_upper()), False)[1])
+        GLib.timeout_add(150, lambda: (ai_scroller.get_vadjustment().set_value(
+            ai_scroller.get_vadjustment().get_upper()), False)[1])
         payload = json.dumps({"task": task, "source": item["source"], "ref": item["ref"],
                               "title": item["title"], "question": q,
                               "history": (task.get("chat") or [])[-4:]}, ensure_ascii=False)
@@ -5957,8 +5984,8 @@ def open_task_dialog(parent: Gtk.Widget, item: dict, *, on_changed, open_cb,
                     {"q": q, "title": label, "a": answer,
                      "at": datetime.now().isoformat(timespec="seconds")})
                 save()
-            GLib.timeout_add(150, lambda: (scroller.get_vadjustment().set_value(
-                scroller.get_vadjustment().get_upper()), False)[1])
+            GLib.timeout_add(150, lambda: (ai_scroller.get_vadjustment().set_value(
+                ai_scroller.get_vadjustment().get_upper()), False)[1])
             return False
         threading.Thread(target=work, daemon=True).start()
 
@@ -5967,12 +5994,26 @@ def open_task_dialog(parent: Gtk.Widget, item: dict, *, on_changed, open_cb,
     voice = VoiceInput(mic, lambda text: ask(text), toast)
     dlg.connect("closed", lambda *_: voice.stop())
 
-    outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    ai_pane.append(intro)
+    ai_pane.append(chips)
+    ai_pane.append(bottom)
+    if task.get("chat"):
+        intro.set_visible(False)
+    scroller.set_size_request(400, -1)
+    outer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
     outer.append(scroller)
-    outer.append(bottom)
+    outer.append(ai_pane)
     tb.set_content(outer)
     dlg.set_child(tb)
+    try:  # stack the panes on narrow windows
+        bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 820sp"))
+        bp.add_setter(outer, "orientation", Gtk.Orientation.VERTICAL)
+        dlg.add_breakpoint(bp)
+    except Exception:
+        pass
     dlg.present(parent.get_root())
+    GLib.timeout_add(200, lambda: (ai_scroller.get_vadjustment().set_value(
+        ai_scroller.get_vadjustment().get_upper()), False)[1])
 
 
 class TasksView(Gtk.Box):
