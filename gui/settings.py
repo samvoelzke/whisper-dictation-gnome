@@ -1135,7 +1135,9 @@ class WorkbenchView(Gtk.Box):
         self._meter = LevelMeter(self._viz.push)
 
         # Editor with its own compact toolbar (live word count + clear/copy).
-        editor_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        editor_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4,
+                              visible=False)  # only with text: no gap when empty
+        self._editor_head = editor_head
         self._count_lbl = Gtk.Label(label="", xalign=0, hexpand=True)
         self._count_lbl.add_css_class("caption")
         self._count_lbl.add_css_class("dimmed")
@@ -1237,6 +1239,7 @@ class WorkbenchView(Gtk.Box):
     def _on_buffer_changed(self, buf) -> None:
         chars = buf.get_char_count()
         self._placeholder.set_visible(chars == 0)
+        self._editor_head.set_visible(chars > 0)
         self._clear_btn.set_visible(chars > 0)
         self._copy_btn.set_visible(chars > 0)
         if chars == 0:
