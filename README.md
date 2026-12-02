@@ -1,129 +1,42 @@
 # Whisper Dictation
 
-Local speech-to-text for your desktop — double-tap a key, speak, double-tap again. The transcribed text is instantly pasted wherever your cursor is. No cloud, no subscription, everything runs locally via [OpenAI Whisper](https://github.com/openai/whisper).
+Local speech-to-text for the Linux desktop. Double-tap a key, speak, double-tap again: the transcribed text is pasted wherever your cursor is. No cloud, no subscription, everything runs locally via Whisper.
 
-**Supported platforms:** Linux (GNOME/Wayland — primary, see [README-GNOME.md](README-GNOME.md)) · macOS (Apple Silicon, experimental)
+**Platform:** Linux, GNOME on Wayland (tested on Fedora). Full documentation in German: **[README-GNOME.md](README-GNOME.md)**.
 
----
-
-## macOS – Quick Start
-
-> **One command installs everything automatically** (Homebrew, Python, PyTorch, all dependencies).
-
-```bash
-git clone https://github.com/samvoelzke/whisper-dictation-gnome
-cd whisper-dictation-gnome
-bash bin/install-macos.sh
-```
-
-The installer will:
-- Install **Homebrew** if missing (with your confirmation)
-- Install **Python**, **portaudio**, **tkinter**
-- Optionally install **Ollama** for AI text cleanup
-- Create a Python virtual environment with PyTorch (MPS/Apple Silicon)
-- Install the app to `/Applications/Whisper Dictation.app`
-- Set up **LaunchAgents** so everything starts automatically at login
-- Open **System Settings → Accessibility** for the one required manual step
-
-### One manual step: Accessibility permission
-
-macOS requires you to grant Accessibility access once so the app can detect global key presses:
-
-1. **System Settings → Privacy & Security → Accessibility**
-2. Click the lock to unlock
-3. Click **+** → press `Cmd+Shift+G` → paste this path:
-   ```
-   /opt/homebrew/Cellar/python@3.XX/3.XX.X/Frameworks/Python.framework/Versions/3.XX/bin/python3.XX
-   ```
-   *(The installer prints the exact path for your system)*
-4. Enable the toggle
-
-> **Why this path?** macOS checks the real binary, not symlinks. `.venv/bin/python` won't work — you need the Homebrew Python path.
+> The macOS version is developed separately as a native Swift app and is no longer part of this repository.
 
 ---
 
-## How it works
-
-1. Double-tap the configured key (default: **Right Ctrl**) → recording starts
-2. Speak
-3. Double-tap again → Whisper transcribes locally → text is pasted at cursor
-
-### Menubar app
-
-After installation a 🎙 icon appears in your menubar. Click it to:
-
-| Menu item | Description |
-|-----------|-------------|
-| ● Daemon läuft / ○ gestoppt | Current recording daemon status |
-| ▶ Daemon starten | Start the daemon |
-| ↺ Daemon neu starten | Restart (after config changes) |
-| 🤖 Ollama | AI text cleanup submenu |
-| ⚙ Einstellungen | Open settings GUI |
-| 🔐 Accessibility prüfen | Check/fix accessibility permission |
-
-### Ollama AI text cleanup (optional)
-
-After Whisper transcribes your speech, a local Ollama model can clean up punctuation, capitalization and grammar — similar to how ChatGPT Voice works.
-
-**Setup via menubar:**
-1. Click 🎙 → **🤖 Ollama** → **▶ Ollama starten**
-2. Select a model (e.g. `llama3.2:3b`) — you'll be asked to download it automatically
-3. Enable **◻ Text-Cleanup aktivieren**
-
-**Recommended models for Apple Silicon:**
-
-| Model | Size | Quality | Speed |
-|-------|------|---------|-------|
-| `llama3.2:3b` | 2 GB | ⭐⭐⭐⭐ | ~1s |
-| `phi3:mini` | 2.3 GB | ⭐⭐⭐ | ~0.8s |
-| `gemma3:1b` | 0.8 GB | ⭐⭐ | ~0.4s |
-
----
-
-## Configuration
-
-Config file: `~/.config/whisper-dictation/config.json`
-
-| Key | Default | Description |
-|-----|---------|-------------|
-| `double_tap_key` | `ctrl_r` | Hotkey: `ctrl_r`, `ctrl_l`, `alt_r`, `alt_l`, `f8`–`f10` |
-| `double_tap_window_ms` | `400` | Max time between two key presses (ms) |
-| `language` | `de` | Whisper language code (`de`, `en`, `fr`, … or empty for auto) |
-| `model` | `turbo` | Whisper model — see table below |
-| `paste_mode` | `cmd_v` | `cmd_v` (macOS), `ctrl_v`, `ctrl_shift_v`, `shift_insert`, `auto` |
-| `record_device` | `default` | Microphone device |
-| `max_record_seconds` | `180` | Max recording length |
-| `initial_prompt` | `""` | Optional Whisper context prompt |
-| `ollama_postprocess` | `false` | Enable Ollama AI text cleanup |
-| `ollama_model` | `llama3.2:3b` | Ollama model to use |
-| `ollama_host` | `http://localhost:11434` | Ollama API URL |
-
-### Whisper model comparison
-
-| Model | Quality | Speed | Recommendation |
-|-------|---------|-------|----------------|
-| **turbo** | ⭐⭐⭐⭐⭐ | ⭐⭐⭐⭐⭐ | **Best for everyone** |
-| large-v3 | ⭐⭐⭐⭐⭐ | ⭐⭐ | Only for critical accuracy needs |
-| medium | ⭐⭐⭐ | ⭐⭐⭐ | Weak hardware without GPU |
-| small | ⭐⭐ | ⭐⭐⭐⭐ | Very weak hardware |
-
----
-
-## Linux (GNOME / Wayland)
-
-Linux ist die primär gepflegte Plattform — vollständige Doku inkl.
-OpenVINO-Beschleunigung (Intel GPU/NPU), Rekorder, Wörterbuch und
-Wayland-Details: **[README-GNOME.md](README-GNOME.md)**.
+## Quick start
 
 ```bash
 sudo dnf install alsa-utils wl-clipboard ydotool libnotify python3 \
-  python3-gobject gtk4 libadwaita
+  python3-gobject gtk4 libadwaita libcanberra-gtk3 sound-theme-freedesktop
 git clone https://github.com/samvoelzke/whisper-dictation-gnome
 cd whisper-dictation-gnome
 bash bin/install-whisper-dictation.sh
 ```
 
-### Linux daemon control
+The installer creates a virtual environment (OpenVINO GenAI + faster-whisper), sets up `ydotool` (needs `sudo` once for a udev rule) and installs a `systemctl --user` service. Your user must be in the `input` group so the global hotkey can be read via evdev.
+
+## How it works
+
+1. Double-tap the configured key (default: **Right Ctrl**): recording starts
+2. Speak
+3. Double-tap again: Whisper transcribes locally and the text is pasted at the cursor
+
+Alternatively use **push-to-talk** (`hotkey_mode`): hold the key to record, release to paste. `Esc` cancels a running recording.
+
+| Task | Tool |
+|---|---|
+| Global hotkey | `evdev` |
+| Transcription | `openvino-genai` (Intel GPU/NPU), `faster-whisper` (CPU) as fallback |
+| Recording | `arecord` (ALSA/PipeWire) |
+| Clipboard | `wl-copy` / `wl-paste` |
+| Paste | `ydotool` |
+
+## Daemon control
 
 ```bash
 bin/whisper-dictation.sh --status
@@ -131,29 +44,40 @@ bin/whisper-dictation.sh --restart
 bin/whisper-dictation.sh --stop
 ```
 
-### Linux settings GUI
+## Settings app (GTK4 / libadwaita)
 
 ```bash
 bin/open-whisper-dictation-settings.sh
 ```
 
----
+## Configuration
+
+Config file: `~/.config/whisper-dictation/config.json` (see `dictation/config.example.json`). The most important keys:
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `double_tap_key` | `ctrl_r` | Hotkey: `ctrl_r`, `ctrl_l`, `alt_r`, `alt_l`, `f8`–`f10`, `pause` or a captured key |
+| `hotkey_mode` | `double_tap` | `double_tap` or `push_to_talk` |
+| `double_tap_window_ms` | `400` | Max time between two key presses (ms) |
+| `language` | `de` | Whisper language code (`de`, `en`, … or empty for auto) |
+| `model` | `turbo` | Whisper model |
+| `backend` | `auto` | `auto`, `openvino`, `faster`, `openai` |
+| `ov_device` | `AUTO` | OpenVINO device: `AUTO`, `GPU`, `NPU`, `CPU` |
+| `paste_mode` | `auto` | `auto`, `ctrl_v`, `ctrl_shift_v`, `shift_insert` |
+| `record_device` | `default` | ALSA capture device |
+| `max_record_seconds` | `180` | Max recording length |
+| `ollama_postprocess` | `false` | Clean up the text with a local Ollama model |
+| `ollama_model` | `qwen2.5:7b` | Ollama model to use |
+| `ollama_host` | `http://localhost:11434` | Ollama API URL |
+
+Dictionary, dictation modes, snippets, the long-form recorder and speaker recognition are documented in [README-GNOME.md](README-GNOME.md).
 
 ## Troubleshooting
 
-**No keyboard events detected (macOS)**
-→ Check Accessibility permission. The menubar icon shows 🎙⚠ if missing. Click → 🔐 Accessibility prüfen.
-
-**"Daemon gestoppt" in menubar**
-→ Click ↺ Daemon neu starten, or check the log: `~/.cache/whisper-dictation/daemon.log`
-
-**Text not pasted after transcription**
-→ Try changing `paste_mode` in settings. For most apps: `cmd_v`. For terminals: `ctrl_shift_v`.
-
-**Whisper model download on first run**
-→ The `turbo` model is ~1.5 GB and downloads automatically on first use. This takes a few minutes depending on your connection.
-
----
+- **Logs:** `~/.cache/whisper-dictation/daemon.log`
+- **Hotkey does nothing:** check that your user is in the `input` group (`groups`), then log out and back in.
+- **Text is copied but not pasted:** check that `ydotoold` is running (`systemctl --user status ydotoold`). In terminals set `paste_mode` to `ctrl_shift_v`.
+- **First run is slow:** the model is downloaded once on first use.
 
 ## License
 

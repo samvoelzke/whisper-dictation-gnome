@@ -29,7 +29,7 @@ if ((${#missing[@]})); then
   echo "  (Installation laeuft trotzdem weiter.)"
 fi
 
-# ── Python venv (rebuild if it points at a foreign interpreter, e.g. macOS) ──
+# ── Python venv (rebuild if it points at a broken or foreign interpreter) ──
 venv_ok=0
 if [[ -x "${VENV}/bin/python" ]] && "${VENV}/bin/python" -c "" >/dev/null 2>&1; then
   venv_ok=1
