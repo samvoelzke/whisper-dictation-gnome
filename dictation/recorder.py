@@ -1968,6 +1968,102 @@ def assistant_answer(question: str, cfg: dict[str, Any] | None = None) -> dict:
     return entry
 
 
+TASK_SYSTEM = (
+    "Du hilfst Sam, eine konkrete Aufgabe zu erledigen. Du bekommst die Aufgabe, die "
+    "Stelle in der Quelle (Transkript-Ausschnitt oder Nachricht), passendes Wissen aus "
+    "Sams Gedaechtnis und weitere Fundstellen [Q1], [Q2] ... Antworte auf Deutsch, "
+    "konkret und handlungsorientiert. Stuetze Aussagen auf die Quelle bzw. die Fundstellen "
+    "und nenne Zeitmarken [mm:ss] oder [Qn]. Erfinde keine Fakten; was unklar ist, "
+    "benennst du als offene Frage. Auftraege (Mail entwerfen, Schritte planen, Code-Skizze) "
+    "fuehrst du direkt aus."
+)
+
+
+def _transcript_window(base: str, stamp: str, before: float = 120, after: float = 240,
+                       max_words: int = 900) -> str:
+    """The part of a transcript around a [mm:ss] mark (whole text if no mark)."""
+    path = RECORDINGS_DIR / f"{base}.txt"
+    if not path.exists():
+        return ""
+    text = path.read_text(encoding="utf-8")
+    m = re.match(r"\[?(\d+):(\d{2})(?::(\d{2}))?\]?$", stamp.strip()) if stamp else None
+    if not m:
+        return " ".join(text.split()[:max_words])
+    a, b, c = m.groups()
+    t = int(a) * 3600 + int(b) * 60 + int(c) if c else int(a) * 60 + int(b)
+    out, words = [], 0
+    for para in text.split("\n\n"):
+        pm = re.match(r"\[(\d+):(\d{2})(?::(\d{2}))?\]", para.strip())
+        if not pm:
+            continue
+        x, y, z = pm.groups()
+        pt = int(x) * 3600 + int(y) * 60 + int(z) if z else int(x) * 60 + int(y)
+        if t - before <= pt <= t + after:
+            n = len(para.split())
+            if words + n > max_words:
+                break
+            out.append(para.strip())
+            words += n
+    return "\n\n".join(out)
+
+
+def task_answer(payload: dict, cfg: dict[str, Any] | None = None) -> dict:
+    import memory
+    cfg = cfg or load_config()
+    task = payload.get("task") or {}
+    question = str(payload.get("question", "")).strip()
+    source, ref = payload.get("source"), str(payload.get("ref", ""))
+    desc = [f"Aufgabe: {task.get('task', '')}",
+            f"Wichtigkeit: {task.get('priority', 'mittel')}"]
+    for key, label in (("from", "Vergeben von"), ("due", "Frist"), ("note", "Notiz von Sam")):
+        if task.get(key):
+            desc.append(f"{label}: {task[key]}")
+    if source == "recording":
+        excerpt = _transcript_window(ref, str(task.get("time", "")))
+        origin = f"Quelle: Aufnahme '{payload.get('title', '')}'\n{excerpt}"
+        exclude = f"rec:{ref}"
+    elif source == "inbox":
+        d = _read_json(memory.INBOX_DIR / f"{ref}.json", {})
+        origin = f"Quelle: Nachricht '{d.get('title', '')}'\n{d.get('text', '')}\n" \
+                 f"{d.get('image_text', '')}"
+        exclude = f"inbox:{ref}"
+    else:
+        origin, exclude = "Quelle: eigene Aufgabe von Sam", None
+    try:
+        memory.sync()
+    except Exception:
+        pass
+    query = f"{task.get('task', '')}\n{question}"
+    facts = memory.relevant_facts(query, k=12)
+    hits = memory.search(query, k=6, exclude_item=exclude)
+    parts = ["\n".join(desc), origin]
+    if facts:
+        parts.append("Wissen aus dem Gedaechtnis:\n" + "\n".join(
+            f"- {f['subject']}: {f['text']}" for f in facts))
+    if hits:
+        parts.append("Weitere Fundstellen:\n\n" + "\n\n".join(
+            memory.fmt_passage(i + 1, h) for i, h in enumerate(hits)))
+    history = payload.get("history") or []
+    if history:
+        parts.append("Bisher zu dieser Aufgabe besprochen:\n" + "\n".join(
+            f"Sam: {h.get('q', '')}\nDu: {str(h.get('a', ''))[:600]}" for h in history))
+    answer = llm_chat(cfg, [{"role": "system", "content": TASK_SYSTEM},
+                            {"role": "user", "content": "\n\n".join(parts) +
+                             f"\n\nSams Frage: {question}"}],
+                      temperature=0.3, timeout=600)
+    return {"answer": str(answer).strip()}
+
+
+def cmd_task_ask(args: argparse.Namespace) -> int:
+    try:
+        payload = json.loads(Path(args.input).read_text(encoding="utf-8"))
+        r = task_answer(payload)
+    except Exception as exc:  # noqa: BLE001
+        r = {"error": str(exc)[:300]}
+    print(json.dumps(r, ensure_ascii=False))
+    return 1 if "error" in r else 0
+
+
 def cmd_assistant(args: argparse.Namespace) -> int:
     try:
         r = assistant_answer(args.question)
@@ -2274,6 +2370,10 @@ def main() -> int:
     s = sub.add_parser("assistant")
     s.add_argument("--question", required=True)
     s.set_defaults(func=cmd_assistant)
+
+    s = sub.add_parser("task-ask")
+    s.add_argument("--input", required=True, help="JSON file: task, source, ref, question")
+    s.set_defaults(func=cmd_task_ask)
 
     s = sub.add_parser("inbox-add")
     s.add_argument("--text", default="")

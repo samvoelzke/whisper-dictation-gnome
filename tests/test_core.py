@@ -632,6 +632,23 @@ class TestMemory(unittest.TestCase):
         self.assertEqual(r["mine"], 1)
         self.assertIn("Reports für Vertrieb freischalten", self.memory.open_tasks_text())
 
+    def test_task_answer_uses_source_window(self):
+        from unittest import mock
+        seen = {}
+
+        def fake(cfg, messages, **kw):
+            seen["prompt"] = messages[-1]["content"]
+            return "Schritt 1 ..."
+        payload = {"task": {"task": "Update per Mail schicken", "time": "[00:32]",
+                            "from": "Björn"},
+                   "source": "recording", "ref": "20261118-131622_Import",
+                   "title": "Berechnete Felder", "question": "Wie gehe ich das an?"}
+        with mock.patch.object(self.recorder, "llm_chat", fake):
+            r = self.recorder.task_answer(payload, {})
+        self.assertEqual(r["answer"], "Schritt 1 ...")
+        self.assertIn("Update per Mail", seen["prompt"])
+        self.assertIn("[00:32] Ich:", seen["prompt"])  # transcript around the mark
+
     def test_images_need_claude(self):
         with self.assertRaises(RuntimeError):
             common.llm_chat({"llm_provider": "ollama"}, [{"role": "user", "content": "x"}],

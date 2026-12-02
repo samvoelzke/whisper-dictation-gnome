@@ -5143,7 +5143,25 @@ class RecorderView(Gtk.Box):
             box.append(toggle)
 
     def _task_row(self, base, data, task, tone) -> Gtk.Widget:
-        row = Adw.ActionRow(title=GLib.markup_escape_text(str(task.get("task", ""))))
+        row = Adw.ActionRow(title=GLib.markup_escape_text(str(task.get("task", ""))),
+                            activatable=True)
+        row.set_tooltip_text("Details und KI zu dieser Aufgabe")
+
+        def details(*_a):
+            title = ""
+            try:
+                title = json.loads((RECORDINGS_DIR / f"{base}.meta.json").read_text()).get("title", "")
+            except Exception:
+                pass
+            item = {"source": "recording", "ref": base, "title": title or base,
+                    "path": RECORDINGS_DIR / f"{base}.tasks.json", "data": data, "task": task}
+            open_task_dialog(self, item,
+                             on_changed=lambda: GLib.idle_add(
+                                 lambda: (self._load_tasks(base), False)[1]),
+                             open_cb=lambda ref, secs: self._play_from(secs) if secs is not None
+                             else None,
+                             toast=self._toast, undo=getattr(self, "_undo_cb", None))
+        row.connect("activated", details)
         bits = []
         if task.get("from"):
             bits.append(f"von {task['from']}")
@@ -5156,9 +5174,9 @@ class RecorderView(Gtk.Box):
         if bits:
             row.set_subtitle(GLib.markup_escape_text(" · ".join(bits)))
         check = Gtk.CheckButton(active=bool(task.get("done")), valign=Gtk.Align.CENTER)
+        check.set_tooltip_text("Erledigt")
         check.connect("toggled", lambda c: self._toggle_task(base, data, task, c.get_active()))
         row.add_prefix(check)
-        row.set_activatable_widget(check)
         if tone != "prio-none":
             dot = Gtk.Label(label="●", valign=Gtk.Align.CENTER)
             dot.add_css_class(tone)
@@ -5170,13 +5188,19 @@ class RecorderView(Gtk.Box):
         return row
 
     def _toggle_task(self, base, data, task, done: bool) -> None:
-        task["done"] = bool(done)
-        try:
-            atomic_write(RECORDINGS_DIR / f"{base}.tasks.json",
-                         json.dumps(data, ensure_ascii=False, indent=2))
-        except Exception as exc:
-            self._toast(f"Speichern fehlgeschlagen: {exc}")
-        GLib.idle_add(lambda: (self._load_tasks(base), False)[1])
+        def write(value: bool) -> None:
+            task["done"] = value
+            try:
+                atomic_write(RECORDINGS_DIR / f"{base}.tasks.json",
+                             json.dumps(data, ensure_ascii=False, indent=2))
+            except Exception as exc:
+                self._toast(f"Speichern fehlgeschlagen: {exc}")
+            if self._detail_base == base:
+                GLib.idle_add(lambda: (self._load_tasks(base), False)[1])
+        write(bool(done))
+        undo = getattr(self, "_undo_cb", None)
+        if undo is not None:
+            undo("Erledigt ✓" if done else "Wieder offen", lambda: write(not done))
 
     def _run_tasks(self, base) -> None:
         self._detail["tasks_busy"] = True
@@ -5703,6 +5727,254 @@ def open_inbox_item(parent: Gtk.Widget, ref: str) -> None:
     dlg.present(parent.get_root())
 
 
+def open_task_dialog(parent: Gtk.Widget, item: dict, *, on_changed, open_cb,
+                     toast, undo=None) -> None:
+    """A task in detail: edit text, priority and deadline, see where it came
+    from (jump into the recording), and work on it with the AI, which reads
+    the source and the long-term memory. The conversation stays with the task."""
+    task = item["task"]
+    dlg = Adw.Dialog(title="Aufgabe", content_width=720, content_height=780)
+    tb = Adw.ToolbarView()
+    hb = Adw.HeaderBar()
+    tb.add_top_bar(hb)
+    scroller = Gtk.ScrolledWindow(vexpand=True)
+    scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_top=6,
+                  margin_bottom=18, margin_start=22, margin_end=22)
+    scroller.set_child(box)
+
+    def save() -> None:
+        try:
+            atomic_write(item["path"], json.dumps(item["data"], ensure_ascii=False, indent=2))
+        except Exception as exc:
+            toast(f"Speichern fehlgeschlagen: {exc}")
+        on_changed()
+
+    # head: done + task text
+    head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+    done = Gtk.CheckButton(active=bool(task.get("done")), valign=Gtk.Align.START)
+    done.set_margin_top(6)
+    done.set_tooltip_text("Erledigt")
+    head.append(done)
+    title = Gtk.Label(label=str(task.get("task", "")), xalign=0, wrap=True, hexpand=True,
+                      selectable=True)
+    title.add_css_class("detail-title")
+    head.append(title)
+    box.append(head)
+
+    def on_done(c):
+        task["done"] = c.get_active()
+        save()
+        if task["done"] and undo is not None:
+            undo("Erledigt ✓", lambda: c.set_active(False))
+    done.connect("toggled", on_done)
+
+    # where it came from
+    src_bits = []
+    if item["source"] == "recording":
+        src_bits.append(f"Aus der Aufnahme „{item['title']}“")
+    elif item["source"] == "inbox":
+        src_bits.append(f"Aus der Nachricht „{item['title']}“")
+    else:
+        src_bits.append("Eigene Aufgabe")
+    if task.get("from"):
+        src_bits.append(f"von {task['from']}")
+    if not task.get("mine", True) and task.get("owner"):
+        src_bits.append(f"macht {task['owner']}")
+    meta_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+    meta = Gtk.Label(label=" · ".join(src_bits), xalign=0, wrap=True, hexpand=True)
+    meta.add_css_class("dimmed")
+    meta_row.append(meta)
+    stamp = str(task.get("time") or "").strip("[]")
+    if item["source"] == "recording":
+        secs = RecorderView._ts_to_seconds(f"[{stamp}]") if stamp else None
+        jump = Gtk.Button(label=f"▶ Stelle anhören ({stamp})" if secs is not None
+                          else "Aufnahme öffnen")
+        jump.add_css_class("ai-chip")
+        jump.connect("clicked", lambda *_: (dlg.force_close(), open_cb(item["ref"], secs)))
+        meta_row.append(jump)
+    elif item["source"] == "inbox":
+        show = Gtk.Button(label="✉ Nachricht ansehen")
+        show.add_css_class("ai-chip")
+        show.connect("clicked", lambda *_: open_inbox_item(parent, item["ref"]))
+        meta_row.append(show)
+    box.append(meta_row)
+
+    # editable fields
+    group = Adw.PreferencesGroup()
+    text_row = Adw.EntryRow(title="Aufgabe")
+    text_row.set_text(str(task.get("task", "")))
+    group.add(text_row)
+    prio_row = Adw.ComboRow(title="Wichtigkeit",
+                            model=Gtk.StringList.new([lab for _k, lab in PRIO_LABELS]))
+    keys = [k for k, _l in PRIO_LABELS]
+    prio_row.set_selected(keys.index(task.get("priority")) if task.get("priority") in keys else 1)
+    group.add(prio_row)
+    due_row = Adw.EntryRow(title="Frist")
+    due_row.set_text(str(task.get("due", "")))
+    group.add(due_row)
+    note_row = Adw.EntryRow(title="Notiz")
+    note_row.set_text(str(task.get("note", "")))
+    group.add(note_row)
+    box.append(group)
+
+    def apply_edits(*_a) -> None:
+        new_text = text_row.get_text().strip()
+        changed = False
+        if new_text and new_text != task.get("task"):
+            task["task"] = new_text
+            title.set_label(new_text)
+            changed = True
+        for key, val in (("priority", keys[prio_row.get_selected()]),
+                         ("due", due_row.get_text().strip()),
+                         ("note", note_row.get_text().strip())):
+            if str(task.get(key, "")) != val:
+                task[key] = val
+                changed = True
+        if changed:
+            save()
+    for row in (text_row, due_row, note_row):
+        row.connect("entry-activated", apply_edits)
+    prio_row.connect("notify::selected", apply_edits)
+    dlg.connect("closed", apply_edits)
+
+    # AI on this task
+    ai_head = Gtk.Label(label="✦  MIT DER KI ERLEDIGEN", xalign=0)
+    ai_head.add_css_class("ai-eyebrow")
+    box.append(ai_head)
+    thread = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+    box.append(thread)
+    chips = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+    for label, prompt in (("Wie gehe ich das an?",
+                           "Wie gehe ich diese Aufgabe konkret an? Gib mir die Schritte."),
+                          ("Was wurde dazu gesagt?",
+                           "Was wurde genau zu dieser Aufgabe gesagt oder geschrieben? "
+                           "Mit Zeitmarken."),
+                          ("Antwort entwerfen",
+                           "Entwirf eine kurze Rückmeldung an den Auftraggeber zu dieser "
+                           "Aufgabe.")):
+        b = Gtk.Button(label=label)
+        b.add_css_class("ai-chip")
+        b.connect("clicked", lambda _b, q=prompt, t=label: ask(q, t))
+        chips.append(b)
+    box.append(chips)
+
+    def add_item(question: str, label: str = ""):
+        it = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        q = Gtk.Label(label=label or question, xalign=0, wrap=True, halign=Gtk.Align.END,
+                      max_width_chars=60)
+        q.add_css_class("q-bubble")
+        it.append(q)
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        av = Gtk.Label(label="✦", valign=Gtk.Align.START)
+        av.add_css_class("ai-avatar")
+        row.append(av)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, hexpand=True)
+        a = Gtk.Label(label="Liest Quelle und Gedächtnis …", xalign=0, wrap=True,
+                      wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True)
+        a.add_css_class("ai-text")
+        a.add_css_class("dimmed")
+        col.append(a)
+        row.append(col)
+        it.append(row)
+        thread.append(it)
+        return a, col
+
+    def fill(a, col, answer: str, error=False):
+        a.remove_css_class("dimmed")
+        if error:
+            a.add_css_class("error")
+            a.set_text(answer)
+            return
+        a.set_text(re.sub(r"\[Q(\d+)\]", r"[\1]", RecorderView._md_light(answer)))
+        copy = Gtk.Button(icon_name="edit-copy-symbolic", halign=Gtk.Align.START)
+        copy.add_css_class("flat")
+        copy.add_css_class("circular")
+        copy.set_tooltip_text("Antwort kopieren")
+        copy.connect("clicked", lambda *_: copy_to_clipboard(answer))
+        col.append(copy)
+
+    for qa in task.get("chat", []) or []:
+        a, col = add_item(str(qa.get("q", "")), str(qa.get("title", "")))
+        fill(a, col, str(qa.get("a", "")))
+
+    comp = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+    comp.add_css_class("ai-composer")
+    sp = Gtk.Label(label="✦", valign=Gtk.Align.CENTER)
+    sp.add_css_class("ai-spark")
+    comp.append(sp)
+    entry = Gtk.Text(hexpand=True, valign=Gtk.Align.CENTER)
+    entry.set_placeholder_text("Frag die KI zu dieser Aufgabe …")
+    comp.append(entry)
+    mic = Gtk.Button(icon_name="audio-input-microphone-symbolic", valign=Gtk.Align.CENTER)
+    mic.add_css_class("flat")
+    mic.add_css_class("circular")
+    comp.append(mic)
+    send = Gtk.Button(icon_name="go-up-symbolic", valign=Gtk.Align.CENTER)
+    send.add_css_class("circular")
+    send.add_css_class("ai-send")
+    comp.append(send)
+    bottom = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_start=22, margin_end=22,
+                     margin_bottom=16, margin_top=8)
+    bottom.append(comp)
+    busy = {"on": False}
+
+    def ask(question: str | None = None, label: str = ""):
+        q = (question if question is not None else entry.get_text()).strip()
+        if not q or busy["on"]:
+            return
+        busy["on"] = True
+        if question is None:
+            entry.set_text("")
+        send.set_sensitive(False)
+        a, col = add_item(q, label)
+        GLib.timeout_add(150, lambda: (scroller.get_vadjustment().set_value(
+            scroller.get_vadjustment().get_upper()), False)[1])
+        payload = json.dumps({"task": task, "source": item["source"], "ref": item["ref"],
+                              "title": item["title"], "question": q,
+                              "history": (task.get("chat") or [])[-4:]}, ensure_ascii=False)
+        tmp = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8")
+        tmp.write(payload)
+        tmp.close()
+
+        def work():
+            r = recorder_call("task-ask", "--input", tmp.name, timeout=900)
+            try:
+                os.unlink(tmp.name)
+            except OSError:
+                pass
+            GLib.idle_add(done_cb, r)
+
+        def done_cb(r):
+            busy["on"] = False
+            send.set_sensitive(True)
+            if "error" in r:
+                fill(a, col, f"Das hat nicht geklappt: {r['error']}", error=True)
+            else:
+                answer = str(r.get("answer", "")).strip()
+                fill(a, col, answer)
+                task.setdefault("chat", []).append(
+                    {"q": q, "title": label, "a": answer,
+                     "at": datetime.now().isoformat(timespec="seconds")})
+                save()
+            GLib.timeout_add(150, lambda: (scroller.get_vadjustment().set_value(
+                scroller.get_vadjustment().get_upper()), False)[1])
+            return False
+        threading.Thread(target=work, daemon=True).start()
+
+    entry.connect("activate", lambda *_: ask())
+    send.connect("clicked", lambda *_: ask())
+    voice = VoiceInput(mic, lambda text: ask(text), toast)
+    dlg.connect("closed", lambda *_: voice.stop())
+
+    outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    outer.append(scroller)
+    outer.append(bottom)
+    tb.set_content(outer)
+    dlg.set_child(tb)
+    dlg.present(parent.get_root())
+
+
 class TasksView(Gtk.Box):
     """Everything you have to do, from recordings, pasted mails and your own
     list, most important first. Ctrl+V on this page pastes a mail or a
@@ -5712,11 +5984,12 @@ class TasksView(Gtk.Box):
              ("mittel", "Wichtig", "prio-mid"),
              ("niedrig", "Nice to have", "prio-low"))
 
-    def __init__(self, open_cb, changed_cb, toast_cb=None) -> None:
+    def __init__(self, open_cb, changed_cb, toast_cb=None, undo_cb=None) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self._open_cb = open_cb
         self._changed_cb = changed_cb
         self._toast = toast_cb or (lambda *_a: None)
+        self._undo = undo_cb
         scroller = Gtk.ScrolledWindow(vexpand=True)
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         clamp = Adw.Clamp(maximum_size=1100, tightening_threshold=820,
@@ -5980,10 +6253,12 @@ class TasksView(Gtk.Box):
 
     def _row(self, item: dict) -> Gtk.Widget:
         task = item["task"]
-        # Not activatable: a click on the row (or its open button) must never
-        # tick the task off by accident. Only the checkbox does.
+        # A click on the row opens the task; only the checkbox ticks it off
+        # (and every tick can be undone from the toast).
         row = Adw.ActionRow(title=GLib.markup_escape_text(str(task.get("task", ""))),
-                            activatable=False)
+                            activatable=True)
+        row.set_tooltip_text("Details und KI zu dieser Aufgabe")
+        row.connect("activated", lambda *_: self._details(item))
         icon = {"inbox": "✉ ", "manual": ""}.get(item["source"], "")
         bits = [icon + item["title"]] if item["source"] != "manual" else ["Eigene Aufgabe"]
         if task.get("from"):
@@ -6026,20 +6301,40 @@ class TasksView(Gtk.Box):
         except Exception as exc:
             self._toast(f"Speichern fehlgeschlagen: {exc}")
 
+    def _details(self, item: dict) -> None:
+        open_task_dialog(self, item, on_changed=lambda: (self.refresh(), self._changed_cb()),
+                         open_cb=self._open_cb, toast=self._toast, undo=self._undo)
+
     def _toggle(self, item: dict, done: bool) -> None:
         item["task"]["done"] = bool(done)
         self._save(item)
-        if done:
-            self._toast("Erledigt ✓")
+
+        def undo() -> None:
+            item["task"]["done"] = not done
+            self._save(item)
+            self.refresh()
+            self._changed_cb()
+        if self._undo is not None:
+            self._undo("Erledigt ✓" if done else "Wieder offen", undo)
         GLib.timeout_add(250, lambda: (self.refresh(), self._changed_cb(), False)[2])
 
     def _delete_manual(self, item: dict) -> None:
         tasks = item["data"].get("tasks", [])
-        if item["task"] in tasks:
-            tasks.remove(item["task"])
+        if item["task"] not in tasks:
+            return
+        pos = tasks.index(item["task"])
+        tasks.remove(item["task"])
         self._save(item)
         self.refresh()
         self._changed_cb()
+
+        def undo() -> None:
+            tasks.insert(pos, item["task"])
+            self._save(item)
+            self.refresh()
+            self._changed_cb()
+        if self._undo is not None:
+            self._undo("Aufgabe gelöscht", undo)
 
 
 class AssistantView(Gtk.Box):
@@ -7454,7 +7749,9 @@ class SettingsWindow(Adw.ApplicationWindow):
         # ── Aufgaben (über alle Aufnahmen) ───────────────────────────────────
         self.tasks_view = TasksView(open_cb=self._open_recording,
                                     changed_cb=self._update_tasks_count,
-                                    toast_cb=self._toast)
+                                    toast_cb=self._toast, undo_cb=self._toast_undo)
+        self.recorder._undo_cb = self._toast_undo
+        self.recorder._open_recording_cb = self._open_recording
         self.stack.add_titled_with_icon(
             self.tasks_view, "aufgaben", "Aufgaben", "checkbox-checked-symbolic")
 
@@ -8060,6 +8357,14 @@ class SettingsWindow(Adw.ApplicationWindow):
 
     def _toast(self, text: str) -> None:
         self.toasts.add_toast(Adw.Toast.new(text))
+
+    def _toast_undo(self, text: str, undo) -> None:
+        """Toast with 'Rückgängig' (accidental ticks and deletes)."""
+        toast = Adw.Toast.new(text)
+        toast.set_button_label("Rückgängig")
+        toast.set_timeout(6)
+        toast.connect("button-clicked", lambda *_: undo())
+        self.toasts.add_toast(toast)
 
     def _run_daemon(self, arg: str) -> tuple[int, str]:
         result = subprocess.run(
