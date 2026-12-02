@@ -1295,6 +1295,25 @@ def _label_segments(segments: list, turns: list) -> list:
         if run:
             out.append((run[0][0], run[-1][1], "".join(x[2] for x in run).strip(), run_label))
         prev = run_label or prev
+    return _absorb_stray_words(out)
+
+
+def _absorb_stray_words(labeled: list) -> list:
+    """A single word between two other speakers is almost always timing
+    jitter at a turn boundary ("Ich: Das" / "Sprecher 2: ist ein ...").
+    Give it to the neighbour it is closer to in time."""
+    out = list(labeled)
+    for i, (start, end, text, label) in enumerate(out):
+        if len(str(text).split()) > 1:
+            continue
+        prev_l = out[i - 1] if i > 0 else None
+        next_l = out[i + 1] if i + 1 < len(out) else None
+        if (prev_l is None or prev_l[3] != label) and (next_l is None or next_l[3] != label):
+            gap_prev = start - prev_l[1] if prev_l else float("inf")
+            gap_next = next_l[0] - end if next_l else float("inf")
+            target = prev_l if gap_prev < gap_next else next_l
+            if target is not None:
+                out[i] = (start, end, text, target[3])
     return out
 
 
@@ -1378,9 +1397,111 @@ def _relabel_transcript(text: str, turns: list, segments: list) -> str:
     return "\n\n".join(out) + "\n"
 
 
+def _norm_word(w: str) -> str:
+    return re.sub(r"[^\w]", "", w.lower())
+
+
+def _align_paragraph(words: list[str], asr: list, start: float, end: float) -> list:
+    """Give every transcript word a (start, end) from the timing pass.
+
+    Words are matched to the fast model's words with difflib; unmatched
+    words are spread evenly between their matched neighbours. Returns
+    [[ws, we, " word"], ...] in transcript order.
+    """
+    import difflib
+    a = [_norm_word(w) for w in words]
+    b = [_norm_word(x[2]) for x in asr]
+    times: list = [None] * len(words)
+    sm = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    for i, j, n in sm.get_matching_blocks():
+        for k in range(n):
+            if a[i + k]:
+                times[i + k] = (float(asr[j + k][0]), float(asr[j + k][1]))
+    out, k = [], 0
+    while k < len(words):
+        if times[k] is not None:
+            out.append([round(times[k][0], 2), round(times[k][1], 2), " " + words[k]])
+            k += 1
+            continue
+        gap_end = k
+        while gap_end < len(words) and times[gap_end] is None:
+            gap_end += 1
+        lo = out[-1][1] if out else start
+        hi = times[gap_end][0] if gap_end < len(words) else max(end, lo)
+        hi = max(hi, lo)
+        step = (hi - lo) / (gap_end - k)
+        for m in range(k, gap_end):
+            ws = lo + (m - k) * step
+            out.append([round(ws, 2), round(ws + step, 2), " " + words[m]])
+        k = gap_end
+    return out
+
+
+def _timing_words(audio_path: Path, cfg: dict) -> list:
+    """Word timestamps from a small, fast Whisper model (text is discarded;
+    only the timing is used). Empty list if faster-whisper is missing."""
+    try:
+        from faster_whisper import WhisperModel
+    except Exception:  # noqa: BLE001
+        return []
+    name = str(cfg.get("recorder_timing_model", "base"))
+    model = WhisperModel(name, device="cpu", compute_type="int8",
+                         cpu_threads=max(1, os.cpu_count() or 1),
+                         download_root=str(CACHE_DIR / "models-faster"))
+    lang = str(cfg.get("recorder_language") or "").strip().lower()
+    segments, _ = model.transcribe(
+        _decode_chunk(audio_path, 0.0, 10 * 3600),
+        language=None if lang in ("", "auto") else lang,
+        beam_size=1, word_timestamps=True, vad_filter=True,
+        condition_on_previous_text=False)
+    return [(float(w.start), float(w.end), str(w.word))
+            for seg in segments for w in (seg.words or [])]
+
+
+def ensure_word_timings(base: str, cfg: dict | None = None) -> bool:
+    """Older recordings (and the OpenVINO backend) have no per-word times,
+    so speaker labels could only be set per paragraph and conversations got
+    lumped together. Run a quick timing pass and write a segments sidecar
+    that carries the existing transcript text word for word, so nothing in
+    the text changes. Returns True if word timings are available."""
+    segs = _load_asr_segments(base)
+    if any(s[3] for s in segs):
+        return True
+    txt_path = RECORDINGS_DIR / f"{base}.txt"
+    audio_path = RECORDINGS_DIR / f"{base}.opus"
+    if not txt_path.exists() or not audio_path.exists():
+        return False
+    paras = []
+    for para in txt_path.read_text(encoding="utf-8").split("\n\n"):
+        m = _PARA_RE.match(para.strip())
+        if m:
+            paras.append((_stamp_to_secs(m.group(1)), m.group(2).split()))
+        elif para.strip():
+            return False  # unstamped text: cannot place it in time
+    if not paras:
+        return False
+    asr = _timing_words(audio_path, cfg or load_config())
+    if not asr:
+        return False
+    rows = []
+    for idx, (start, words) in enumerate(paras):
+        if not words:
+            continue
+        end = paras[idx + 1][0] if idx + 1 < len(paras) else (asr[-1][1] if asr else start + 30)
+        window = [w for w in asr if w[1] >= start - 3.0 and w[0] <= end + 3.0]
+        timed = _align_paragraph(words, window, start, end)
+        rows.append([timed[0][0], timed[-1][1], " ".join(words), timed])
+    from common import atomic_write
+    atomic_write(RECORDINGS_DIR / f"{base}{SEGMENTS_SUFFIX}",
+                 "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+    return True
+
+
 def cmd_diarize(args: argparse.Namespace) -> int:
     """Detect speakers, label the enrolled user as 'Ich', store speakers.json
     and rewrite the transcript with 'Sprecher:' prefixes."""
+    if getattr(args, "all", False) or not args.base:
+        return _diarize_all()
     base = args.base
     audio_path = RECORDINGS_DIR / f"{base}.opus"
     txt_path = RECORDINGS_DIR / f"{base}.txt"
@@ -1401,6 +1522,11 @@ def cmd_diarize(args: argparse.Namespace) -> int:
         print(json.dumps({"error": "audio_too_short", "base": base}))
         return 1
     num = int(getattr(args, "speakers", 0) or 0)
+    if txt_path.exists():
+        try:
+            ensure_word_timings(base)
+        except Exception as exc:  # noqa: BLE001 — paragraph labels as fallback
+            print(f"[recorder] word timing pass failed: {exc}", file=sys.stderr)
     labels, voices = speaker.diarize_and_label(
         samples, 16000, num_speakers=num if num > 0 else None)
     if not labels:
@@ -1427,6 +1553,39 @@ def cmd_diarize(args: argparse.Namespace) -> int:
     print(json.dumps({"base": base, "speakers": n_speakers,
                       "has_me": any(l == "Ich" for _, _, l in labels)}))
     return 0
+
+
+MIN_DIARIZE_SECONDS = 30.0
+
+
+def _diarize_all() -> int:
+    """Re-run speaker recognition on every transcribed recording, e.g. after
+    the algorithm improved. Short clips are skipped."""
+    import contextlib
+    import io
+    bases = sorted((p.name[:-len(".meta.json")] for p in RECORDINGS_DIR.glob("*.meta.json")),
+                   reverse=True)
+    done, results = 0, []
+    for base in bases:
+        if not (RECORDINGS_DIR / f"{base}.txt").exists() or \
+                _probe_duration(RECORDINGS_DIR / f"{base}.opus") < MIN_DIARIZE_SECONDS:
+            continue
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                rc = cmd_diarize(argparse.Namespace(base=base, speakers=0, quiet=True, all=False))
+            lines = [ln for ln in buf.getvalue().splitlines() if ln.strip()]
+            r = json.loads(lines[-1]) if lines else {"base": base, "error": "no output"}
+        except Exception as exc:  # noqa: BLE001 — keep going with the others
+            rc, r = 1, {"base": base, "error": str(exc)[:200]}
+        done += rc == 0
+        results.append(r)
+        print(f"[recorder] diarize {base}: {r}", file=sys.stderr, flush=True)
+    out = {"diarized": done, "total": len(results), "results": results}
+    if results and not done:
+        out["error"] = results[0].get("error", "failed")
+    print(json.dumps(out, ensure_ascii=False))
+    return 0 if done or not results else 1
 
 
 def _rename_speaker_in_transcript(text: str, old: str, new: str) -> str:
@@ -1872,7 +2031,8 @@ def main() -> int:
     s.set_defaults(func=cmd_reassign_speaker)
 
     s = sub.add_parser("diarize")
-    s.add_argument("base")
+    s.add_argument("base", nargs="?", default="")
+    s.add_argument("--all", action="store_true", help="every transcribed recording")
     s.add_argument("--speakers", type=int, default=0,
                    help="exact number of speakers if known (0 = detect)")
     s.set_defaults(func=cmd_diarize)

@@ -346,6 +346,52 @@ class TestSpeakerTranscript(unittest.TestCase):
                          "[00:06] Sprecher 2: Ja, in der Besprechung.\n\n"
                          "[00:12] Ich: Okay, danke.\n")
 
+    def test_align_paragraph_keeps_text_and_fills_gaps(self):
+        words = "Hast du es geschickt? Ja, gestern.".split()
+        asr = [(0.0, 0.3, " Hast"), (0.3, 0.5, " du"), (0.5, 0.7, " es"),
+               (0.7, 1.2, " geschickt?"), (2.0, 2.3, " ja"), (2.4, 3.0, " gestern")]
+        out = self.recorder._align_paragraph(words, asr, 0.0, 3.0)
+        self.assertEqual([w for _s, _e, w in out], [" " + w for w in words])
+        self.assertEqual(out[4][:2], [2.0, 2.3])  # punctuation/case ignored
+        starts = [s for s, _e, _w in out]
+        self.assertEqual(starts, sorted(starts))
+
+    def test_align_paragraph_interpolates_unmatched_words(self):
+        out = self.recorder._align_paragraph(["eins", "zwei", "drei"],
+                                             [(0.0, 0.5, "eins"), (2.0, 2.5, "drei")], 0.0, 3.0)
+        self.assertTrue(0.5 <= out[1][0] < out[1][1] <= 2.0)
+
+    def test_stray_single_word_joins_nearest_neighbour(self):
+        labeled = [(0.0, 2.0, "Ja genau so", "Ich"), (2.05, 2.2, "Das", "Ich"),
+                   (2.25, 4.0, "ist gut so", "Sprecher 2"), (5.0, 6.0, "und dann", "Ich")]
+        labeled[1] = (2.15, 2.2, "Das", "Sprecher 3")
+        out = self.recorder._absorb_stray_words(labeled)
+        self.assertEqual(out[1][3], "Sprecher 2")
+        self.assertEqual(out[0][3], "Ich")
+
+    def test_ensure_word_timings_preserves_transcript_words(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        text = "[00:00] Sprecher 1: Hast du es geschickt?\n\n[00:03] Ja, gestern.\n"
+        asr = [(0.1, 0.3, " Hast"), (0.3, 0.5, " du"), (0.5, 0.7, " es"),
+               (0.7, 1.2, " geschickt"), (3.1, 3.3, " Ja"), (3.4, 3.9, " gestern")]
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / "x.txt").write_text(text, encoding="utf-8")
+            (d / "x.opus").write_bytes(b"")
+            with mock.patch.object(self.recorder, "RECORDINGS_DIR", d), \
+                    mock.patch.object(self.recorder, "_timing_words", return_value=asr):
+                self.assertTrue(self.recorder.ensure_word_timings("x", {}))
+                segs = self.recorder._load_asr_segments("x")
+                self.assertEqual(self.recorder._plain_words(text),
+                                 " ".join(sg[2] for sg in segs).split())
+                self.assertTrue(all(sg[3] for sg in segs))
+                turns = [(0.0, 2.0, "Ich"), (3.0, 4.0, "Sprecher 2")]
+                out = self.recorder._relabel_transcript(text, turns, segs)
+                self.assertIn("Ich: Hast du es geschickt?", out)
+                self.assertIn("Sprecher 2: Ja, gestern.", out)
+
     def test_word_timings_split_a_mixed_segment(self):
         # Whisper put question and answer into ONE segment; words tell apart.
         seg = (0.0, 11.5, "Hast du es geschickt? Ja, in Teams.",

@@ -3296,7 +3296,7 @@ class RecorderView(Gtk.Box):
 
         def work():
             extra = ["--speakers", str(num_speakers)] if num_speakers > 0 else []
-            r = recorder_call("diarize", base, *extra, timeout=1800)
+            r = recorder_call("diarize", base, *extra, timeout=3600)
             GLib.idle_add(done, r)
         threading.Thread(target=work, daemon=True).start()
 
@@ -4163,6 +4163,28 @@ class RecorderView(Gtk.Box):
             else:
                 self._toast(f"{r.get('organized', 0)} von {r.get('total', 0)} Aufnahmen eingeordnet ✓")
             self.refresh()
+            return False
+        threading.Thread(target=work, daemon=True).start()
+
+    def rediarize_all(self) -> None:
+        """Re-run speaker recognition on every recording (e.g. after the
+        algorithm improved). Slow: about a minute per 10 minutes of audio."""
+        self._toast("Erkenne Sprecher in allen Aufnahmen neu … (läuft im Hintergrund, "
+                    "dauert etwa 1 Minute pro 10 Minuten Audio)")
+
+        def work():
+            r = recorder_call("diarize", "--all", timeout=6 * 3600)
+            GLib.idle_add(done, r)
+
+        def done(r):
+            if "error" in r and not r.get("diarized"):
+                self._toast(f"Sprechererkennung fehlgeschlagen: {r['error']}")
+            else:
+                self._toast(f"Sprecher in {r.get('diarized', 0)} von {r.get('total', 0)} "
+                            "Aufnahmen neu erkannt ✓")
+            self.refresh()
+            if self._detail_base:
+                self._load_detail_content(self._detail_base)
             return False
         threading.Thread(target=work, daemon=True).start()
 
@@ -5511,10 +5533,12 @@ class SettingsWindow(Adw.ApplicationWindow):
                                     "— oder Datei einfach aufs Fenster ziehen")
         rec_import.connect("clicked", lambda *_: self.recorder._open_import_dialog())
         self._rec_actions.append(rec_import)
-        rec_sort = Gtk.Button(icon_name="starred-symbolic")
+        bulk = Gio.Menu()
+        bulk.append("Alle einordnen (Art, Titel, Ordner)", "win.organize-all")
+        bulk.append("Sprecher in allen Aufnahmen neu erkennen", "win.rediarize-all")
+        rec_sort = Gtk.MenuButton(icon_name="starred-symbolic", menu_model=bulk)
         rec_sort.add_css_class("flat")
-        rec_sort.set_tooltip_text("Alle Aufnahmen automatisch einordnen: Art, Titel, Ordner")
-        rec_sort.connect("clicked", lambda *_: self.recorder.organize_all())
+        rec_sort.set_tooltip_text("Für alle Aufnahmen: einordnen oder Sprecher neu erkennen")
         self._rec_actions.append(rec_sort)
         rec_opts = Gtk.Button(icon_name="emblem-system-symbolic")
         rec_opts.add_css_class("flat")
@@ -5528,6 +5552,8 @@ class SettingsWindow(Adw.ApplicationWindow):
             ("log", self._on_log), ("diagnose", self._on_diagnose),
             ("about", self._on_about), ("search", self._on_search),
             ("record", self._on_record_accel),
+            ("organize-all", lambda *_: self.recorder.organize_all()),
+            ("rediarize-all", lambda *_: self.recorder.rediarize_all()),
             ("view1", lambda *_: self._show_view("werkbank")),
             ("view2", lambda *_: self._show_view("rekorder")),
             ("view3", lambda *_: self._show_view("verlauf")),
