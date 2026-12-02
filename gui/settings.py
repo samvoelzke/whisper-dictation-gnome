@@ -3211,18 +3211,22 @@ class RecorderView(Gtk.Box):
             self._detail[key] = section
             col.append(section)
         self._detail["ov_side"] = ov_side
+        ov_scroll.set_child(ov)
+        ov_page: Gtk.Widget = ov_scroll
         if hasattr(Adw, "BreakpointBin"):
+            # The bin must sit OUTSIDE the scroller: it reports only its size
+            # request as minimum, so inside a viewport the content could
+            # neither scroll nor wrap to the visible width.
             ov_bin = Adw.BreakpointBin(width_request=300, height_request=200)
-            ov_bin.set_child(ov)
+            ov_bin.set_child(ov_scroll)
             bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 980sp"))
             bp.add_setter(ov, "orientation", Gtk.Orientation.VERTICAL)
             bp.add_setter(ov, "spacing", 30)
             ov_bin.add_breakpoint(bp)
-            ov_scroll.set_child(ov_bin)
+            ov_page = ov_bin
         else:
             ov.set_orientation(Gtk.Orientation.VERTICAL)
-            ov_scroll.set_child(ov)
-        content_stack.add_titled(ov_scroll, "ueberblick", "Überblick")
+        content_stack.add_titled(ov_page, "ueberblick", "Überblick")
 
         # — Transkript view: full-height document editor
         tr_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
