@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import platform
 import re
@@ -25,7 +24,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import (
     CACHE_DIR,
     DICTATION_MODES,
-    HISTORY_FILE,
     IPC_SOCKET,
     FASTER_MODEL_MAP,
     OV_MODEL_REPOS,

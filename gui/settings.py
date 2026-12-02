@@ -51,8 +51,6 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 # Config schema, load/save (atomic) and hotkey labels live in the shared core.
 sys.path.insert(0, str(PROJECT_ROOT / "dictation"))
 from common import (  # noqa: E402
-    CACHE_DIR,
-    DEFAULT_CONFIG,
     DEFAULT_PER_APP_MODES,
     DICTATION_MODES,
     HISTORY_FILE,
