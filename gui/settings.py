@@ -1013,8 +1013,12 @@ class AudioVisualizer(Gtk.DrawingArea):
         self._history.clear()
         self.queue_draw()
 
+    # The visualizer only runs while the mic is hot, so it speaks the same
+    # color as the record button: recording red, not the accent blue.
+    REC_RGB = (0xE0 / 255, 0x1B / 255, 0x24 / 255)
+
     def _draw(self, _area, cr, width, height) -> None:
-        r, g, b = accent_rgb()
+        r, g, b = self.REC_RGB
         if self._mode == "bar":
             cr.set_source_rgba(r, g, b, 0.16)
             cr.rectangle(0, height * 0.30, width, height * 0.40)
@@ -1030,12 +1034,14 @@ class AudioVisualizer(Gtk.DrawingArea):
         n = max(1, int(width / step))
         self._visible_bars = n
         hist = list(self._history)[-n:]
-        cr.set_source_rgba(r, g, b, 0.95)
         for i, lvl in enumerate(hist):
             x = width - (len(hist) - i) * step
             bh = max(2.0, lvl * (height - 4))
+            # older samples fade out towards the left edge
+            age = (width - x) / max(1.0, width)
+            cr.set_source_rgba(r, g, b, 0.95 - 0.6 * age)
             cr.rectangle(x, mid - bh / 2.0, bar_w, bh)
-        cr.fill()
+            cr.fill()
 
 
 class LevelMeter:
