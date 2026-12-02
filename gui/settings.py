@@ -267,6 +267,26 @@ def apply_document_style(view: Gtk.TextView) -> None:
     view.add_css_class("document")  # harmless no-op on < 1.8
 
 
+def page_header(title: str, subtitle: str = "", end: Gtk.Widget | None = None):
+    """Large left-aligned page title with a quiet subtitle (and optional
+    actions on the right). Returns (box, subtitle_label)."""
+    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16,
+                  margin_bottom=12)
+    texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2,
+                    hexpand=True, valign=Gtk.Align.CENTER)
+    head = Gtk.Label(label=title, xalign=0)
+    head.add_css_class("page-title")
+    texts.append(head)
+    sub = Gtk.Label(label=subtitle, xalign=0, wrap=True)
+    sub.add_css_class("page-subtitle")
+    texts.append(sub)
+    box.append(texts)
+    if end is not None:
+        end.set_valign(Gtk.Align.CENTER)
+        box.append(end)
+    return box, sub
+
+
 def make_spinner(**kwargs):
     """Adw.Spinner (1.6+) — keeps animating under 'reduce animations' and
     stops computing when hidden — with a Gtk.Spinner fallback."""
@@ -604,6 +624,76 @@ def install_app_css() -> None:
         row:hover .row-actions,
         row:focus-within .row-actions {
           opacity: 1;
+        }
+
+        /* "Paper" design: white canvas, hairlines instead of shadows,
+           generous whitespace. Named colors work on every libadwaita. */
+        .paper {
+          background-color: @view_bg_color;
+        }
+        .paper headerbar {
+          background-color: @view_bg_color;
+          box-shadow: none;
+        }
+        .paper list.boxed-list {
+          background-color: @view_bg_color;
+          border: 1px solid alpha(@window_fg_color, 0.08);
+          border-radius: 16px;
+          box-shadow: none;
+        }
+        .paper list.boxed-list > row {
+          min-height: 64px;
+        }
+        .paper list.boxed-list > row:hover {
+          background-color: alpha(@window_fg_color, 0.025);
+        }
+        .page-title {
+          font-size: 1.9em;
+          font-weight: 800;
+          letter-spacing: -0.02em;
+        }
+        .page-subtitle {
+          font-size: 0.95em;
+          opacity: 0.55;
+        }
+        .paper-card {
+          background-color: alpha(@window_fg_color, 0.02);
+          border: 1px solid alpha(@window_fg_color, 0.08);
+          border-radius: 20px;
+        }
+        .paper-card.editor-surface:focus-within {
+          border-color: alpha(@accent_color, 0.55);
+        }
+        .record-circle-medium {
+          min-width: 56px;
+          min-height: 56px;
+          -gtk-icon-size: 22px;
+        }
+        .record-circle-medium.record-idle {
+          box-shadow: 0 2px 10px alpha(#e01b24, 0.22);
+        }
+        .rec-card .hero-timer {
+          font-size: 1.7em;
+        }
+        /* Kind tiles: a soft colored square in front of every recording */
+        .kind-tile {
+          min-width: 40px;
+          min-height: 40px;
+          border-radius: 12px;
+          background-color: alpha(@window_fg_color, 0.06);
+          -gtk-icon-size: 18px;
+        }
+        .kind-meeting   { color: #3584e4; background-color: alpha(#3584e4, 0.13); }
+        .kind-vorlesung { color: #a347ba; background-color: alpha(#a347ba, 0.13); }
+        .kind-memo      { color: #e66100; background-color: alpha(#e66100, 0.13); }
+        .kind-done      { color: #2ec27e; background-color: alpha(#2ec27e, 0.13); }
+        .kind-live      { color: @error_color; background-color: alpha(@error_color, 0.12); }
+        .history-text {
+          font-size: 1.0em;
+        }
+        .ts-dim {
+          opacity: 0.45;
+          font-size: 0.85em;
         }
     """)
     Gtk.StyleContext.add_provider_for_display(
@@ -1004,38 +1094,39 @@ class WorkbenchView(Gtk.Box):
 
     def __init__(self, toast_cb=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12,
-                         margin_top=18, margin_bottom=18, margin_start=24, margin_end=24)
+                         margin_top=24, margin_bottom=24, margin_start=32, margin_end=32)
         self.rec_proc: subprocess.Popen | None = None
         self.rec_wav: str | None = None
         self._toast_cb = toast_cb
         self._dictated_original = ""  # last raw dictation, for auto-learning
 
-        clamp = Adw.Clamp(maximum_size=1100, tightening_threshold=900)
+        clamp = Adw.Clamp(maximum_size=880, tightening_threshold=720)
         clamp.set_vexpand(True)
         self.append(clamp)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         clamp.set_child(box)
 
-        # Hero: one big circular record button, status underneath.
-        hero = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8,
-                       halign=Gtk.Align.CENTER, margin_top=8)
-        self.rec_btn = Gtk.Button(icon_name="media-record-symbolic",
-                                  halign=Gtk.Align.CENTER)
-        self.rec_btn.add_css_class("circular")
-        self.rec_btn.add_css_class("record-circle")
-        self.rec_btn.add_css_class("record-idle")
-        self.rec_btn.set_tooltip_text("Aufnehmen (Strg+R)")
-        self.rec_btn.connect("clicked", self._toggle_record)
-        hero.append(self.rec_btn)
+        # Page header: title on the left, status + record button on the right.
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         status_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6,
-                             halign=Gtk.Align.CENTER)
+                             valign=Gtk.Align.CENTER)
         self.spinner = make_spinner(visible=False)
         status_row.append(self.spinner)
         self.status = Gtk.Label(label="Bereit", visible=False)  # idle says nothing
         self.status.add_css_class("dimmed")
         status_row.append(self.status)
-        hero.append(status_row)
-        box.append(hero)
+        actions.append(status_row)
+        self.rec_btn = Gtk.Button(icon_name="media-record-symbolic",
+                                  valign=Gtk.Align.CENTER)
+        self.rec_btn.add_css_class("circular")
+        self.rec_btn.add_css_class("record-circle-medium")
+        self.rec_btn.add_css_class("record-idle")
+        self.rec_btn.set_tooltip_text("Aufnehmen (Strg+R)")
+        self.rec_btn.connect("clicked", self._toggle_record)
+        actions.append(self.rec_btn)
+        header, _sub = page_header(
+            "Werkbank", "Diktieren, mit KI überarbeiten, kopieren.", end=actions)
+        box.append(header)
 
         # Live volume visualization while dictating (waves / bar / off).
         self._viz = AudioVisualizer(mode=str(load_config().get("audio_visualizer", "waves")), height=40)
@@ -1064,12 +1155,12 @@ class WorkbenchView(Gtk.Box):
         editor_head.append(self._copy_btn)
         box.append(editor_head)
 
-        # Borderless document editor — the text is the interface, no form box.
+        # The writing surface: one calm card with generous inner margins.
         scroller = Gtk.ScrolledWindow(vexpand=True)
         self.text_view = Gtk.TextView(
             wrap_mode=Gtk.WrapMode.WORD_CHAR,
-            top_margin=10, bottom_margin=24, left_margin=6, right_margin=6,
-            pixels_above_lines=3, pixels_inside_wrap=5,
+            top_margin=24, bottom_margin=28, left_margin=28, right_margin=28,
+            pixels_above_lines=4, pixels_inside_wrap=6,
         )
         apply_document_style(self.text_view)
         scroller.set_child(self.text_view)
@@ -1078,12 +1169,17 @@ class WorkbenchView(Gtk.Box):
         overlay.set_child(scroller)
         stage = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
                         halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        stage_icon = Gtk.Image(icon_name="audio-input-microphone-symbolic",
+                               pixel_size=40, margin_bottom=8)
+        stage_icon.add_css_class("dimmed")
+        stage.append(stage_icon)
         stage_title = Gtk.Label(label="Sprich einfach los.")
-        stage_title.add_css_class("title-1")
+        stage_title.add_css_class("title-2")
         stage_title.add_css_class("dimmed")
         stage.append(stage_title)
         stage_sub = Gtk.Label(
-            label="Aufnahme-Knopf drücken oder lostippen —\ndie KI formt den Text auf Zuruf.",
+            label="Strg+R oder roter Knopf zum Diktieren, oder einfach tippen.\n"
+                  "Danach formt die KI den Text auf Zuruf.",
             justify=Gtk.Justification.CENTER)
         stage_sub.add_css_class("dimmed")
         stage_sub.add_css_class("caption")
@@ -1092,7 +1188,12 @@ class WorkbenchView(Gtk.Box):
         self._placeholder.set_can_target(False)  # clicks fall through to the editor
         overlay.add_overlay(self._placeholder)
         self.text_view.get_buffer().connect("changed", self._on_buffer_changed)
-        box.append(overlay)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, vexpand=True)
+        card.add_css_class("paper-card")
+        card.add_css_class("editor-surface")
+        card.set_overflow(Gtk.Overflow.HIDDEN)
+        card.append(overlay)
+        box.append(card)
 
         # Chat-style pill: sparkle · entry · round send button.
         instr_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
@@ -1480,19 +1581,24 @@ class RecorderView(Gtk.Box):
     # ── list page ────────────────────────────────────────────────────────────
     def _build_list_page(self):
         scroller = Gtk.ScrolledWindow(vexpand=True)
-        clamp = Adw.Clamp(maximum_size=940, tightening_threshold=720,
-                          margin_top=18, margin_bottom=18, margin_start=12, margin_end=12)
+        clamp = Adw.Clamp(maximum_size=880, tightening_threshold=720,
+                          margin_top=24, margin_bottom=32, margin_start=32, margin_end=32)
         scroller.set_child(clamp)
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24)
         clamp.set_child(outer)
         cfg = load_config()
 
-        # Hero: big circular record button + pause + timer, source toggle and
-        # title underneath (GNOME-Sound-Recorder-style, no form rows).
-        hero = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
-                       halign=Gtk.Align.CENTER, margin_top=8)
-        controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16,
-                           halign=Gtk.Align.CENTER)
+        header, self._list_subtitle = page_header("Aufnahmen", "")
+        outer.append(header)
+
+        # Record card: button (+ pause) on the left, state in the middle,
+        # source switch on the right. Timer + title appear while recording.
+        hero = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
+        hero.add_css_class("paper-card")
+        hero.add_css_class("rec-card")
+        controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10,
+                           valign=Gtk.Align.CENTER, margin_top=18, margin_bottom=18,
+                           margin_start=18)
         self.pause_btn = Gtk.Button(icon_name="media-playback-pause-symbolic",
                                     valign=Gtk.Align.CENTER)
         self.pause_btn.add_css_class("circular")
@@ -1504,27 +1610,44 @@ class RecorderView(Gtk.Box):
         self.rec_btn = Gtk.Button(icon_name="media-record-symbolic",
                                   valign=Gtk.Align.CENTER)
         self.rec_btn.add_css_class("circular")
-        self.rec_btn.add_css_class("record-circle")
+        self.rec_btn.add_css_class("record-circle-medium")
         self.rec_btn.add_css_class("record-idle")
         self.rec_btn.set_tooltip_text("Aufnahme starten")
         self.rec_btn.connect("clicked", self._toggle_record)
         controls.append(self.rec_btn)
         hero.append(controls)
+        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2,
+                       hexpand=True, valign=Gtk.Align.CENTER)
+        self._rec_idle_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        idle_title = Gtk.Label(label="Neue Aufnahme", xalign=0)
+        idle_title.add_css_class("heading")
+        self._rec_idle_box.append(idle_title)
+        idle_sub = Gtk.Label(label="Calls, Vorlesungen, Meetings. Wird laufend gespeichert.",
+                             xalign=0, wrap=True)
+        idle_sub.add_css_class("dimmed")
+        idle_sub.add_css_class("caption")
+        self._rec_idle_box.append(idle_sub)
+        info.append(self._rec_idle_box)
+        hero.append(info)
         # Big timer UNDER the button (Sound-Recorder style) — while recording
         # it is the loudest element on the page.
         # visible=False: even an empty label reserves a full 2.2em line and
         # tears a phantom gap between button and source pill.
-        self.timer_label = Gtk.Label(label="", halign=Gtk.Align.CENTER,
-                                     visible=False)
+        self.timer_label = Gtk.Label(label="", xalign=0, visible=False)
         self.timer_label.add_css_class("hero-timer")
         self.timer_label.add_css_class("numeric")
-        hero.append(self.timer_label)
+        info.append(self.timer_label)
+        # Idle text and live timer share the spot.
+        self.timer_label.connect(
+            "notify::visible",
+            lambda lbl, _p: self._rec_idle_box.set_visible(not lbl.get_visible()))
 
         current_source = str(cfg.get("recorder_source", "both"))
         if hasattr(Adw, "ToggleGroup"):
             # One-click switching between call (Mic+System) and lecture (Mic).
             # flat+round = the same quiet look as the app's tab switchers.
-            self._source_toggle = Adw.ToggleGroup(halign=Gtk.Align.CENTER)
+            self._source_toggle = Adw.ToggleGroup(valign=Gtk.Align.CENTER,
+                                                  margin_end=18)
             self._source_toggle.add_css_class("flat")
             self._source_toggle.add_css_class("round")
             for value, label in (("both", "Mic + System"), ("system", "System"), ("mic", "Mic")):
@@ -1533,19 +1656,22 @@ class RecorderView(Gtk.Box):
                 self._source_toggle.add(toggle)
             self._source_toggle.set_active_name(current_source)
             self._source_toggle.connect("notify::active", self._on_source_changed)
-            hero.append(self._source_toggle)
             self.source_row = None
         else:
             self._source_toggle = None
         # Title entry only exists while recording — that's the moment naming
         # makes sense. Typing live-renames the running recording.
-        self.title_row = Gtk.Entry(halign=Gtk.Align.CENTER, width_chars=30, xalign=0.5)
+        self.title_row = Gtk.Entry(halign=Gtk.Align.START, width_chars=30, xalign=0)
         self.title_row.add_css_class("inline-title")
         self.title_row.set_placeholder_text("Titel der Aufnahme …")
         self.title_row.set_visible(False)
         self.title_row.connect("changed", self._on_title_changed)
         self._title_save_id = None
-        hero.append(self.title_row)
+        info.append(self.title_row)
+        if self._source_toggle is not None:
+            hero.append(self._source_toggle)
+        else:
+            hero.append(Gtk.Box(margin_end=18))
         outer.append(hero)
 
         # All options live in one compact dialog behind the gear — the page
@@ -2037,6 +2163,12 @@ class RecorderView(Gtk.Box):
         self._rows_by_base = {}
         items = data.get("recordings", []) if isinstance(data, dict) else []
         has_items = bool(items)
+        total = sum(float(i.get("duration_seconds", 0) or 0) for i in items)
+        hours, minutes = int(total // 3600), int(total % 3600 // 60)
+        span = f"{hours} Std. {minutes} Min." if hours else f"{minutes} Min."
+        self._list_subtitle.set_label(
+            f"{len(items)} Aufnahme{'n' if len(items) != 1 else ''} · {span} gesamt"
+            if has_items else "Noch keine Aufnahmen")
         self._list_container.set_visible(has_items)
         if hasattr(self, "_empty_status"):
             self._empty_status.set_visible(not has_items)
@@ -2058,7 +2190,9 @@ class RecorderView(Gtk.Box):
     def _status_line(self, item):
         # Slim on purpose: transcript/notes state lives in the leading icon,
         # source + more detail on the detail page.
-        parts = [fmt_duration(item.get("duration_seconds", 0))]
+        kinds = {"meeting": "Meeting", "vorlesung": "Vorlesung", "memo": "Sprachmemo"}
+        parts = [kinds.get(str(item.get("kind", "")), ""),
+                 fmt_duration(item.get("duration_seconds", 0))]
         try:
             parts.append(fmt_size((RECORDINGS_DIR / f"{item['base']}.opus").stat().st_size))
         except OSError:
@@ -2072,33 +2206,31 @@ class RecorderView(Gtk.Box):
         group.add(row)
         self._rows_by_base[base] = row
         if item.get("recording"):
-            row.set_subtitle("● nimmt auf …")
-            icon = Gtk.Image(icon_name="media-record-symbolic", valign=Gtk.Align.CENTER)
-            icon.add_css_class("error")
-            row.add_prefix(icon)
+            row.set_subtitle("nimmt auf …")
+            row.add_prefix(self._kind_tile("media-record-symbolic", "kind-live"))
             return
         # status icon: at-a-glance state — once the AI classified the
         # recording, its kind (Meeting/Vorlesung/Memo) is the richer signal.
         kind_icons = {"meeting": ("system-users-symbolic", "Meeting"),
                       "vorlesung": ("accessories-dictionary-symbolic", "Vorlesung"),
                       "memo": ("audio-input-microphone-symbolic", "Sprachmemo")}
-        tooltip = None
+        tooltip, tone = None, None
         if base in self._busy:
             ico = "content-loading-symbolic"
         elif item.get("transcribed") and item.get("kind") in kind_icons:
             ico, tooltip = kind_icons[item["kind"]]
+            tone = f"kind-{item['kind']}"
         elif item.get("summarized"):
             # not emblem-ok-symbolic: missing from Fedora's Adwaita theme
-            ico = "object-select-symbolic"
+            ico, tone = "object-select-symbolic", "kind-done"
         elif item.get("transcribed"):
             ico = "audio-x-generic-symbolic"
         else:
-            ico = "audio-input-microphone-symbolic"
-        prefix_icon = Gtk.Image(icon_name=ico, valign=Gtk.Align.CENTER)
-        prefix_icon.add_css_class("dimmed")  # quiet state marker, not content
+            ico, tooltip = "audio-input-microphone-symbolic", "Noch nicht transkribiert"
+        tile = self._kind_tile(ico, tone)
         if tooltip:
-            prefix_icon.set_tooltip_text(tooltip)
-        row.add_prefix(prefix_icon)
+            tile.set_tooltip_text(tooltip)
+        row.add_prefix(tile)
         row.set_activatable(True)
         row.connect("activated", lambda _r, x=base: self._open_detail(x))
         if base in self._busy:
@@ -2125,7 +2257,20 @@ class RecorderView(Gtk.Box):
         trash.set_tooltip_text("Löschen")
         trash.connect("clicked", lambda _b, x=base: self._delete(x))
         row.add_suffix(trash)
-        row.add_suffix(Gtk.Image(icon_name="go-next-symbolic", valign=Gtk.Align.CENTER))
+
+    @staticmethod
+    def _kind_tile(icon_name: str, tone: str | None = None) -> Gtk.Widget:
+        """Soft rounded square with the recording's kind/state icon."""
+        tile = Gtk.Box(valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER,
+                       margin_top=6, margin_bottom=6)
+        tile.add_css_class("kind-tile")
+        if tone:
+            tile.add_css_class(tone)
+        tile.set_homogeneous(True)
+        icon = Gtk.Image(icon_name=icon_name,
+                         halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        tile.append(icon)
+        return tile
 
     # ── transcribe / summarize (background) ──────────────────────────────────
     def _transcribe(self, base):
@@ -2401,9 +2546,9 @@ class RecorderView(Gtk.Box):
         self._detail = {}
         # No page-level scroller: player + chapters stay fixed on top, the
         # Transkript/Notizen views below get the full remaining height.
-        clamp = Adw.Clamp(maximum_size=920, tightening_threshold=720,
-                          margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        clamp = Adw.Clamp(maximum_size=880, tightening_threshold=720,
+                          margin_top=20, margin_bottom=16, margin_start=24, margin_end=24)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
         clamp.set_child(box)
 
         current_title = meta.get("title", base)
@@ -2427,17 +2572,18 @@ class RecorderView(Gtk.Box):
 
         # header: back · title over meta caption · rename · menu. (Q&A lives
         # in the KI hub now — one AI entry point instead of three.)
-        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         back = Gtk.Button(icon_name="go-previous-symbolic", valign=Gtk.Align.CENTER)
         back.add_css_class("flat")
         back.add_css_class("circular")
         back.set_tooltip_text("Zurück")
         back.connect("clicked", lambda *_: self.nav.pop())
         head.append(back)
-        title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+        title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True,
+                            spacing=2)
         title_lbl = Gtk.Label(label=current_title, xalign=0,
                               ellipsize=Pango.EllipsizeMode.END)
-        title_lbl.add_css_class("title-2")
+        title_lbl.add_css_class("page-title")
         title_box.append(title_lbl)
         meta_lbl = Gtk.Label(label=meta_line, xalign=0,
                              ellipsize=Pango.EllipsizeMode.END)
@@ -2541,9 +2687,9 @@ class RecorderView(Gtk.Box):
         tr_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         tr_scroller = Gtk.ScrolledWindow(vexpand=True)
         tr_view = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR,
-                               top_margin=12, bottom_margin=24,
+                               top_margin=16, bottom_margin=32,
                                left_margin=4, right_margin=4,
-                               pixels_above_lines=3, pixels_inside_wrap=5)
+                               pixels_above_lines=6, pixels_inside_wrap=6)
         apply_document_style(tr_view)
         click = Gtk.GestureClick()
         click.connect("released", self._on_transcript_click)
@@ -2751,18 +2897,18 @@ class RecorderView(Gtk.Box):
                                       spk.group(2), x, y)
 
     def _decorate_transcript(self) -> None:
-        """Timestamps get accent color + bold; 'Sprecher:' prefixes get bold —
-        the transcript reads as structured paragraphs, not a gray wall."""
+        """Timestamps step back (small, gray); 'Sprecher:' prefixes get bold
+        color — the transcript reads as structured paragraphs."""
         view = self._detail.get("tr_view")
         if view is None:
             return
         buf = view.get_buffer()
         tag = buf.get_tag_table().lookup("ts-marker")
         if tag is None:
-            r, g, b = accent_rgb()
+            fg = view.get_color()
             rgba = Gdk.RGBA()
-            rgba.red, rgba.green, rgba.blue, rgba.alpha = r, g, b, 1.0
-            tag = buf.create_tag("ts-marker", weight=700, scale=0.85)
+            rgba.red, rgba.green, rgba.blue, rgba.alpha = fg.red, fg.green, fg.blue, 0.45
+            tag = buf.create_tag("ts-marker", weight=500, scale=0.82)
             tag.set_property("foreground-rgba", rgba)
         start, end = buf.get_bounds()
         buf.remove_tag(tag, start, end)
@@ -4828,9 +4974,11 @@ class SettingsWindow(Adw.ApplicationWindow):
         self.set_content(self.toasts)
 
         toolbar = Adw.ToolbarView()
+        toolbar.add_css_class("paper")
         self.toasts.set_child(toolbar)
 
         header = Adw.HeaderBar()
+        header.add_css_class("flat")
         toolbar.add_top_bar(header)
 
         self.stack = Adw.ViewStack()
@@ -4998,26 +5146,33 @@ class SettingsWindow(Adw.ApplicationWindow):
     # ── Verlauf (history) ───────────────────────────────────────────────────────
 
     def _build_history_page(self) -> Gtk.Box:
+        # Same grid as the other views: one clamp holds header, search and
+        # the day groups, so everything lines up on the same edges.
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        top_clamp = Adw.Clamp(maximum_size=940, tightening_threshold=720,
-                              margin_top=12, margin_start=12, margin_end=12)
-        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        scroller = Gtk.ScrolledWindow(vexpand=True)
+        clamp = Adw.Clamp(maximum_size=880, tightening_threshold=720,
+                          margin_top=24, margin_bottom=32, margin_start=32, margin_end=32)
+        scroller.set_child(clamp)
+        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24)
+        clamp.set_child(inner)
+
+        clear = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER)
+        clear.add_css_class("flat")
+        clear.add_css_class("circular")
+        clear.set_tooltip_text("Ganzen Verlauf löschen")
+        clear.connect("clicked", self._clear_history)
+        header, self._history_subtitle = page_header("Verlauf", "", end=clear)
+        inner.append(header)
         self._history_search = Gtk.SearchEntry(
             placeholder_text="Verlauf durchsuchen …", hexpand=True)
         self._history_search.connect("search-changed", lambda *_: self._filter_history())
-        top.append(self._history_search)
-        clear = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER)
-        clear.add_css_class("flat")
-        clear.set_tooltip_text("Ganzen Verlauf löschen")
-        clear.connect("clicked", self._clear_history)
-        top.append(clear)
-        top_clamp.set_child(top)
-        box.append(top_clamp)
+        inner.append(self._history_search)
 
         # Entries grouped by day (Heute/Gestern/…), rebuilt on refresh.
-        self._history_page = Adw.PreferencesPage(vexpand=True)
+        self._history_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24)
         self._history_groups: list = []
-        box.append(self._history_page)
+        inner.append(self._history_page)
+        box.append(scroller)
 
         self._history_empty = Adw.StatusPage(
             icon_name="document-open-recent-symbolic",
@@ -5027,7 +5182,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             vexpand=True,
         )
         self._history_empty.set_visible(False)
-        box.append(self._history_empty)
+        inner.append(self._history_empty)
         return box
 
     def _refresh_history(self) -> None:
@@ -5037,6 +5192,10 @@ class SettingsWindow(Adw.ApplicationWindow):
         self._history_rows = []
         entries = read_history(100)
         has_entries = bool(entries)
+        n = len(entries)
+        self._history_subtitle.set_label(
+            f"{n} Diktat{'e' if n != 1 else ''}, zum Nachschlagen und Weiterbearbeiten"
+            if has_entries else "Alles, was du diktierst, landet hier.")
         self._history_page.set_visible(has_entries)
         self._history_search.set_visible(has_entries)
         self._history_empty.set_visible(not has_entries)
@@ -5066,7 +5225,7 @@ class SettingsWindow(Adw.ApplicationWindow):
                 bucket, stamp = "Älter", ""
             if bucket != current_bucket:
                 group = Adw.PreferencesGroup(title=bucket)
-                self._history_page.add(group)
+                self._history_page.append(group)
                 self._history_groups.append(group)
                 current_bucket = bucket
             # One calm line per dictation: ellipsized preview, time on the
@@ -5075,7 +5234,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             row = Adw.ExpanderRow()
             row.set_title(GLib.markup_escape_text(preview))
             if hasattr(row, "set_title_lines"):
-                row.set_title_lines(1)
+                row.set_title_lines(2)
             row._search_text = text.lower()
             row._group = group
 
