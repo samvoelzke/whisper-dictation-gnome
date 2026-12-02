@@ -287,6 +287,22 @@ def page_header(title: str, subtitle: str = "", end: Gtk.Widget | None = None):
     return box, sub
 
 
+def step_label(number: int, title: str, hint: str = "") -> Gtk.Widget:
+    """'① Title  hint' — numbers a page's steps so the order is obvious."""
+    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+    num = Gtk.Label(label=str(number), valign=Gtk.Align.CENTER)
+    num.add_css_class("step-number")
+    box.append(num)
+    head = Gtk.Label(label=title, xalign=0)
+    head.add_css_class("heading")
+    box.append(head)
+    if hint:
+        sub = Gtk.Label(label=hint, xalign=0)
+        sub.add_css_class("dimmed")
+        box.append(sub)
+    return box
+
+
 def make_spinner(**kwargs):
     """Adw.Spinner (1.6+) — keeps animating under 'reduce animations' and
     stops computing when hidden — with a Gtk.Spinner fallback."""
@@ -688,6 +704,42 @@ def install_app_css() -> None:
         .kind-memo      { color: #e66100; background-color: alpha(#e66100, 0.13); }
         .kind-done      { color: #2ec27e; background-color: alpha(#2ec27e, 0.13); }
         .kind-live      { color: @error_color; background-color: alpha(@error_color, 0.12); }
+        .record-pill {
+          min-height: 46px;
+          border-radius: 14px;
+          color: #ffffff;
+          font-weight: 700;
+          background: #e01b24;
+          box-shadow: 0 2px 10px alpha(#e01b24, 0.22);
+        }
+        .record-pill:hover {
+          background: #c01c28;
+        }
+        .record-pill.record-live {
+          background: #a51d2d;
+        }
+        .folder-expander {
+          min-width: 24px;
+          min-height: 24px;
+          padding: 0;
+        }
+        .filter-chip {
+          border-radius: 9999px;
+          padding: 4px 14px;
+        }
+        .filter-chip:checked {
+          background-color: @window_fg_color;
+          color: @window_bg_color;
+        }
+        .step-number {
+          min-width: 24px;
+          min-height: 24px;
+          border-radius: 9999px;
+          background-color: @window_fg_color;
+          color: @window_bg_color;
+          font-size: 0.8em;
+          font-weight: 800;
+        }
         .history-text {
           font-size: 1.0em;
         }
@@ -1109,11 +1161,61 @@ class WorkbenchView(Gtk.Box):
         clamp = Adw.Clamp(maximum_size=880, tightening_threshold=720)
         clamp.set_vexpand(True)
         self.append(clamp)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         clamp.set_child(box)
+        self._rec_target = "text"   # where the next dictation goes: text | instr
 
-        # Page header: title on the left, status + record button on the right.
-        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        header, _sub = page_header(
+            "Diktieren", "Erst sprechen, dann die KI den Text verbessern lassen.")
+        header.set_margin_bottom(14)
+        box.append(header)
+
+        # ── Step 1: the text ─────────────────────────────────────────────
+        box.append(step_label(1, "Dein Text", "sprechen oder tippen"))
+        scroller = Gtk.ScrolledWindow(vexpand=True)
+        self.text_view = Gtk.TextView(
+            wrap_mode=Gtk.WrapMode.WORD_CHAR,
+            top_margin=24, bottom_margin=16, left_margin=28, right_margin=28,
+            pixels_above_lines=4, pixels_inside_wrap=6,
+        )
+        apply_document_style(self.text_view)
+        scroller.set_child(self.text_view)
+        # Empty stage instead of a tiny placeholder line (vanishes on typing).
+        overlay = Gtk.Overlay(vexpand=True)
+        overlay.set_child(scroller)
+        stage = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
+                        halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        stage_title = Gtk.Label(label="Sprich einfach los.")
+        stage_title.add_css_class("title-2")
+        stage_title.add_css_class("dimmed")
+        stage.append(stage_title)
+        stage_sub = Gtk.Label(
+            label="Roter Knopf unten oder Strg+R. Tippen geht auch.",
+            justify=Gtk.Justification.CENTER)
+        stage_sub.add_css_class("dimmed")
+        stage.append(stage_sub)
+        self._placeholder = stage
+        self._placeholder.set_can_target(False)  # clicks fall through to the editor
+        overlay.add_overlay(self._placeholder)
+        self.text_view.get_buffer().connect("changed", self._on_buffer_changed)
+
+        # Bottom bar of the card: record button, live signal, status, tools.
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14,
+                      margin_start=20, margin_end=16, margin_bottom=16, margin_top=4)
+        self.rec_btn = Gtk.Button(icon_name="media-record-symbolic",
+                                  valign=Gtk.Align.CENTER)
+        self.rec_btn.add_css_class("circular")
+        self.rec_btn.add_css_class("record-circle-medium")
+        self.rec_btn.add_css_class("record-idle")
+        self.rec_btn.set_tooltip_text("Aufnehmen (Strg+R)")
+        self.rec_btn.connect("clicked", self._dictate_text)
+        bar.append(self.rec_btn)
+        # Live signal right next to the button: recording red, scrolling left.
+        self._viz = AudioVisualizer(mode=str(load_config().get("audio_visualizer", "waves")), height=44)
+        self._viz.remove_css_class("card")
+        self._viz.set_visible(False)
+        self._viz.set_valign(Gtk.Align.CENTER)
+        bar.append(self._viz)
         status_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6,
                              valign=Gtk.Align.CENTER)
         self.spinner = make_spinner(visible=False)
@@ -1121,99 +1223,55 @@ class WorkbenchView(Gtk.Box):
         self.status = Gtk.Label(label="Bereit", visible=False)  # idle says nothing
         self.status.add_css_class("dimmed")
         status_row.append(self.status)
-        actions.append(status_row)
-        self.rec_btn = Gtk.Button(icon_name="media-record-symbolic",
-                                  valign=Gtk.Align.CENTER)
-        self.rec_btn.add_css_class("circular")
-        self.rec_btn.add_css_class("record-circle-medium")
-        self.rec_btn.add_css_class("record-idle")
-        self.rec_btn.set_tooltip_text("Aufnehmen (Strg+R)")
-        self.rec_btn.connect("clicked", self._toggle_record)
-        actions.append(self.rec_btn)
-        header, _sub = page_header(
-            "Werkbank", "Diktieren, mit KI überarbeiten, kopieren.", end=actions)
-        box.append(header)
-
-        # Live volume visualization while dictating (waves / bar / off).
-        self._viz = AudioVisualizer(mode=str(load_config().get("audio_visualizer", "waves")), height=40)
-        self._viz.set_visible(False)
-        box.append(self._viz)
-        self._meter = LevelMeter(self._viz.push)
-
-        # Editor with its own compact toolbar (live word count + clear/copy).
+        bar.append(status_row)
+        spacer = Gtk.Box(hexpand=True)
+        bar.append(spacer)
+        self._spacer = spacer
         editor_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4,
-                              visible=False)  # only with text: no gap when empty
+                              valign=Gtk.Align.CENTER, visible=False)
         self._editor_head = editor_head
-        self._count_lbl = Gtk.Label(label="", xalign=0, hexpand=True)
+        self._count_lbl = Gtk.Label(label="", margin_end=8)
         self._count_lbl.add_css_class("caption")
         self._count_lbl.add_css_class("dimmed")
         editor_head.append(self._count_lbl)
-        # Clear/copy only exist once there is text — the empty stage stays empty.
-        self._clear_btn = Gtk.Button(icon_name="edit-clear-all-symbolic",
-                                     valign=Gtk.Align.CENTER, visible=False)
-        self._clear_btn.add_css_class("flat")
-        self._clear_btn.set_tooltip_text("Leeren")
-        self._clear_btn.connect("clicked", lambda *_: self._set_text(""))
-        editor_head.append(self._clear_btn)
-        self._copy_btn = Gtk.Button(icon_name="edit-copy-symbolic",
-                                    valign=Gtk.Align.CENTER, visible=False)
-        self._copy_btn.add_css_class("flat")
-        self._copy_btn.set_tooltip_text("Kopieren")
+        self._copy_btn = Gtk.Button(label="Kopieren", valign=Gtk.Align.CENTER)
         self._copy_btn.connect("clicked", self._copy)
         editor_head.append(self._copy_btn)
-        box.append(editor_head)
+        self._clear_btn = Gtk.Button(label="Leeren", valign=Gtk.Align.CENTER)
+        self._clear_btn.add_css_class("flat")
+        self._clear_btn.connect("clicked", lambda *_: self._set_text(""))
+        editor_head.append(self._clear_btn)
+        bar.append(editor_head)
 
-        # The writing surface: one calm card with generous inner margins.
-        scroller = Gtk.ScrolledWindow(vexpand=True)
-        self.text_view = Gtk.TextView(
-            wrap_mode=Gtk.WrapMode.WORD_CHAR,
-            top_margin=24, bottom_margin=28, left_margin=28, right_margin=28,
-            pixels_above_lines=4, pixels_inside_wrap=6,
-        )
-        apply_document_style(self.text_view)
-        scroller.set_child(self.text_view)
-        # Empty stage instead of a tiny placeholder line (vanishes on typing).
-        overlay = Gtk.Overlay()
-        overlay.set_child(scroller)
-        stage = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
-                        halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
-        stage_icon = Gtk.Image(icon_name="audio-input-microphone-symbolic",
-                               pixel_size=40, margin_bottom=8)
-        stage_icon.add_css_class("dimmed")
-        stage.append(stage_icon)
-        stage_title = Gtk.Label(label="Sprich einfach los.")
-        stage_title.add_css_class("title-2")
-        stage_title.add_css_class("dimmed")
-        stage.append(stage_title)
-        stage_sub = Gtk.Label(
-            label="Strg+R oder roter Knopf zum Diktieren, oder einfach tippen.\n"
-                  "Danach formt die KI den Text auf Zuruf.",
-            justify=Gtk.Justification.CENTER)
-        stage_sub.add_css_class("dimmed")
-        stage_sub.add_css_class("caption")
-        stage.append(stage_sub)
-        self._placeholder = stage
-        self._placeholder.set_can_target(False)  # clicks fall through to the editor
-        overlay.add_overlay(self._placeholder)
-        self.text_view.get_buffer().connect("changed", self._on_buffer_changed)
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, vexpand=True)
         card.add_css_class("paper-card")
         card.add_css_class("editor-surface")
         card.set_overflow(Gtk.Overflow.HIDDEN)
         card.append(overlay)
+        card.append(bar)
         box.append(card)
+        self._meter = LevelMeter(self._viz.push)
 
-        # Chat-style pill: sparkle · entry · round send button.
-        instr_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        # ── Step 2: improve with AI ──────────────────────────────────────
+        step2 = step_label(2, "Mit KI verbessern", "sag oder schreib, was sich ändern soll")
+        step2.set_margin_top(14)
+        box.append(step2)
+        instr_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         instr_row.add_css_class("ai-bar")
-        spark = Gtk.Image(icon_name="starred-symbolic", margin_start=10)
-        spark.add_css_class("dimmed")
-        instr_row.append(spark)
+        # Speak the instruction instead of typing it.
+        self.instr_mic = Gtk.Button(icon_name="audio-input-microphone-symbolic",
+                                    valign=Gtk.Align.CENTER)
+        self.instr_mic.add_css_class("circular")
+        self.instr_mic.add_css_class("flat")
+        self.instr_mic.add_css_class("ai-send")
+        self.instr_mic.set_tooltip_text("Anweisung einsprechen")
+        self.instr_mic.connect("clicked", self._dictate_instruction)
+        instr_row.append(self.instr_mic)
         self.instr = Gtk.Entry(hexpand=True)
-        self.instr.set_placeholder_text("Anweisung an die KI … (formaler · zusammenfassen · auf Englisch)")
+        self.instr.set_placeholder_text("z. B. „mach eine freundliche E-Mail daraus“")
         self.instr.connect("activate", self._run_instruction)
         instr_row.append(self.instr)
-        self.send_btn = Gtk.Button(icon_name="document-send-symbolic",
+        self.send_btn = Gtk.Button(icon_name="go-up-symbolic",
                                    valign=Gtk.Align.CENTER)
         self.send_btn.add_css_class("circular")
         self.send_btn.add_css_class("suggested-action")
@@ -1223,16 +1281,15 @@ class WorkbenchView(Gtk.Box):
         instr_row.append(self.send_btn)
         box.append(instr_row)
 
-        # Suggestion chips centered under the pill, like modern AI apps.
-        # Adw.WrapBox (libadwaita >= 1.7) wraps uneven chips naturally.
+        # Suggestion chips under the bar (Adw.WrapBox wraps uneven chips).
         if hasattr(Adw, "WrapBox"):
-            presets = Adw.WrapBox(child_spacing=4, line_spacing=4,
-                                  halign=Gtk.Align.CENTER)
+            presets = Adw.WrapBox(child_spacing=6, line_spacing=6,
+                                  margin_top=4)
         else:
             presets = Gtk.FlowBox(
                 selection_mode=Gtk.SelectionMode.NONE,
-                column_spacing=4, row_spacing=4, max_children_per_line=12,
-                halign=Gtk.Align.CENTER,
+                column_spacing=6, row_spacing=6, max_children_per_line=12,
+                margin_top=4,
             )
         for label, instruction in WB_PRESETS:
             chip = Gtk.Button(label=label)
@@ -1246,8 +1303,6 @@ class WorkbenchView(Gtk.Box):
         chars = buf.get_char_count()
         self._placeholder.set_visible(chars == 0)
         self._editor_head.set_visible(chars > 0)
-        self._clear_btn.set_visible(chars > 0)
-        self._copy_btn.set_visible(chars > 0)
         if chars == 0:
             self._count_lbl.set_label("")
             return
@@ -1292,6 +1347,20 @@ class WorkbenchView(Gtk.Box):
         if hasattr(self.spinner, "set_spinning"):  # Gtk.Spinner fallback only
             self.spinner.set_spinning(busy)
 
+    def _dictate_text(self, *_a) -> None:
+        if self.rec_proc is None:
+            self._rec_target = "text"
+        self._toggle_record()
+
+    def _dictate_instruction(self, *_a) -> None:
+        """Mic in the AI bar: speak the instruction instead of typing it."""
+        if self.rec_proc is None:
+            self._rec_target = "instr"
+        self._toggle_record()
+
+    def _rec_button(self) -> Gtk.Button:
+        return self.instr_mic if self._rec_target == "instr" else self.rec_btn
+
     def _toggle_record(self, *_a) -> None:
         if self.rec_proc is None:
             handle = tempfile.NamedTemporaryFile(
@@ -1311,13 +1380,17 @@ class WorkbenchView(Gtk.Box):
             except Exception as exc:
                 self._set_status(f"arecord-Fehler: {exc}", error=True)
                 return
-            self.rec_btn.set_icon_name("media-playback-stop-symbolic")
-            self.rec_btn.set_tooltip_text("Stopp (Strg+R)")
-            self.rec_btn.remove_css_class("record-idle")
-            self.rec_btn.add_css_class("destructive-action")
-            self.rec_btn.add_css_class("record-live")
-            self._set_status("Aufnahme läuft …")
-            self._start_viz()
+            btn = self._rec_button()
+            btn.set_icon_name("media-playback-stop-symbolic")
+            btn.set_tooltip_text("Stopp (Strg+R)")
+            btn.remove_css_class("record-idle")
+            btn.remove_css_class("flat")
+            btn.add_css_class("destructive-action")
+            btn.add_css_class("record-live")
+            self._set_status("Hört zu …" if self._rec_target == "text"
+                             else "Sprich deine Anweisung …")
+            if self._rec_target == "text":
+                self._start_viz()
             return
 
         try:
@@ -1327,11 +1400,17 @@ class WorkbenchView(Gtk.Box):
             pass
         self.rec_proc = None
         self._stop_viz()
-        self.rec_btn.set_icon_name("media-record-symbolic")
-        self.rec_btn.set_tooltip_text("Aufnehmen (Strg+R)")
-        self.rec_btn.remove_css_class("destructive-action")
-        self.rec_btn.remove_css_class("record-live")
-        self.rec_btn.add_css_class("record-idle")
+        btn = self._rec_button()
+        btn.remove_css_class("destructive-action")
+        btn.remove_css_class("record-live")
+        if btn is self.rec_btn:
+            btn.set_icon_name("media-record-symbolic")
+            btn.set_tooltip_text("Aufnehmen (Strg+R)")
+            btn.add_css_class("record-idle")
+        else:
+            btn.set_icon_name("audio-input-microphone-symbolic")
+            btn.set_tooltip_text("Anweisung einsprechen")
+            btn.add_css_class("flat")
         self._set_status("Transkribiere …", busy=True)
         wav = self.rec_wav
 
@@ -1353,6 +1432,14 @@ class WorkbenchView(Gtk.Box):
             self._set_status(f"Fehler: {r['error']}", error=True)
             return False
         text = str(r.get("text", "")).strip()
+        if self._rec_target == "instr":
+            # Spoken instruction: show it in the bar and run it right away.
+            self._rec_target = "text"
+            self.instr.set_text(text)
+            self._set_status("Bereit" if text else "Nichts erkannt")
+            if text and self._text():
+                self._do_instruct(text)
+            return False
         cur = self._text()
         joined = (cur + " " + text).strip() if cur else text
         self._set_text(joined)
@@ -1449,9 +1536,15 @@ class RecorderView(Gtk.Box):
     (audio player, editable transcript, notes, actions) share one tab.
     """
 
-    def __init__(self, toast_cb=None):
+    def __init__(self, toast_cb=None, folders_cb=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self._toast_cb = toast_cb
+        self._folders_cb = folders_cb
+        self._folder_filter: str | None = None
+        self._kind_filter = "all"
+        self._search = ""
+        self._items: list = []
+        self._all_folders: list = []
         self._busy: set[str] = set()
         self._busy_action: dict = {}          # base -> "transcribe" | "summarize"
         self._busy_started: dict = {}         # base -> monotonic start (for ETA)
@@ -1488,7 +1581,8 @@ class RecorderView(Gtk.Box):
 
         self.nav = Adw.NavigationView()
         self.append(self.nav)
-        self.nav.add(Adw.NavigationPage(title="Rekorder", child=self._build_list_page()))
+        self._list_page = Adw.NavigationPage(title="Aufnahmen", child=self._build_list_page())
+        self.nav.add(self._list_page)
         self.nav.connect("popped", self._on_popped)
 
         # Drop any audio/video file onto the tab to import + transcribe it.
@@ -1598,7 +1692,30 @@ class RecorderView(Gtk.Box):
         cfg = load_config()
 
         header, self._list_subtitle = page_header("Aufnahmen", "")
+        self._list_title = header.get_first_child().get_first_child()
         outer.append(header)
+
+        # Search + kind filter: finds a recording among hundreds.
+        self._search_entry = Gtk.SearchEntry(
+            placeholder_text="Aufnahmen durchsuchen (Titel)", hexpand=True)
+        self._search_entry.connect("search-changed", self._on_search_changed)
+        outer.append(self._search_entry)
+        chips = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        first = None
+        for key, label in (("all", "Alle"), ("meeting", "Meetings"),
+                           ("vorlesung", "Vorlesungen"), ("memo", "Sprachmemos"),
+                           ("open", "Nicht transkribiert")):
+            b = Gtk.ToggleButton(label=label)
+            b.add_css_class("flat")
+            b.add_css_class("filter-chip")
+            if first is None:
+                first = b
+                b.set_active(True)
+            else:
+                b.set_group(first)
+            b.connect("toggled", lambda btn, k=key: btn.get_active() and self._set_kind(k))
+            chips.append(b)
+        outer.append(chips)
 
         # Record card: button (+ pause) on the left, state in the middle,
         # source switch on the right. Timer + title appear while recording.
@@ -1681,7 +1798,12 @@ class RecorderView(Gtk.Box):
             hero.append(self._source_toggle)
         else:
             hero.append(Gtk.Box(margin_end=18))
-        outer.append(hero)
+        # Starting happens from the sidebar; the card only shows while a
+        # recording runs (timer, pause, live title).
+        hero.set_visible(False)
+        self.timer_label.connect(
+            "notify::visible", lambda lbl, _p: hero.set_visible(lbl.get_visible()))
+        outer.insert_child_after(hero, header)
 
         # All options live in one compact dialog behind the gear — the page
         # itself stays: record button, source, recordings.
@@ -1791,7 +1913,7 @@ class RecorderView(Gtk.Box):
         self._empty_status = Adw.StatusPage(
             icon_name="audio-input-microphone-symbolic",
             title="Noch keine Aufnahmen",
-            description="Starte oben eine Aufnahme — sie wird laufend gespeichert "
+            description="Starte links mit „Neue Aufnahme“ — sie wird laufend gespeichert "
                         "und erscheint dann hier.",
         )
         self._empty_status.set_visible(False)
@@ -2164,25 +2286,71 @@ class RecorderView(Gtk.Box):
 
     def _apply_refresh(self, status: dict, data: dict):
         self._apply_record_status(status)
+        self._items = data.get("recordings", []) if isinstance(data, dict) else []
+        self._all_folders = data.get("folders", []) if isinstance(data, dict) else []
+        if self._folders_cb is not None:
+            self._folders_cb(self._all_folders, self._items)
+        self._render_list()
+        if self._busy and self._poll_id is None:
+            self._poll_id = GLib.timeout_add(400, self._poll_progress)
+        return False
+
+    # ── filters: folder (sidebar), kind chips, search ────────────────────────
+    def set_folder_filter(self, folder: str | None) -> None:
+        self._folder_filter = folder or None
+        while self.nav.get_visible_page() is not self._list_page:
+            if not self.nav.pop():
+                break
+        if hasattr(self, "_list_container"):
+            self._render_list()
+
+    def _set_kind(self, kind: str) -> None:
+        self._kind_filter = kind
+        self._render_list()
+
+    def _on_search_changed(self, entry) -> None:
+        self._search = entry.get_text().strip().lower()
+        self._render_list()
+
+    def _visible_items(self) -> list:
+        out = []
+        f = self._folder_filter
+        for item in self._items:
+            folder = str(item.get("folder") or "")
+            if f and not (folder == f or folder.startswith(f + "/")):
+                continue
+            k = self._kind_filter
+            if k == "open" and item.get("transcribed"):
+                continue
+            if k not in ("all", "open") and item.get("kind") != k:
+                continue
+            if self._search and self._search not in str(item.get("title", "")).lower():
+                continue
+            out.append(item)
+        return out
+
+    def _render_list(self) -> None:
         child = self._list_container.get_first_child()
         while child is not None:
             nxt = child.get_next_sibling()
             self._list_container.remove(child)
             child = nxt
         self._rows_by_base = {}
-        items = data.get("recordings", []) if isinstance(data, dict) else []
-        has_items = bool(items)
+        items = self._visible_items()
+        f = self._folder_filter
+        self._list_title.set_label(f.split("/")[-1] if f else "Aufnahmen")
         total = sum(float(i.get("duration_seconds", 0) or 0) for i in items)
         hours, minutes = int(total // 3600), int(total % 3600 // 60)
         span = f"{hours} Std. {minutes} Min." if hours else f"{minutes} Min."
+        where = f"Ordner {f.replace('/', ' › ')} · " if f else ""
         self._list_subtitle.set_label(
-            f"{len(items)} Aufnahme{'n' if len(items) != 1 else ''} · {span} gesamt"
-            if has_items else "Noch keine Aufnahmen")
+            f"{where}{len(items)} Aufnahme{'n' if len(items) != 1 else ''} · {span}"
+            if items else (f"{where}keine passenden Aufnahmen" if self._items
+                           else "Noch keine Aufnahmen. Starte links mit „Neue Aufnahme“."))
+        has_items = bool(items)
         self._list_container.set_visible(has_items)
         if hasattr(self, "_empty_status"):
-            self._empty_status.set_visible(not has_items)
-        if not has_items:
-            return False
+            self._empty_status.set_visible(not self._items)
         groups: dict[str, Adw.PreferencesGroup] = {}
         for item in items:  # already sorted newest-first
             bucket = date_bucket(str(item.get("created", "")))
@@ -2192,19 +2360,72 @@ class RecorderView(Gtk.Box):
                 groups[bucket] = group
                 self._list_container.append(group)
             self._add_row(item, group)
-        if self._busy and self._poll_id is None:
-            self._poll_id = GLib.timeout_add(400, self._poll_progress)
-        return False
+
+    def _move_menu(self, base: str, current: str, anchor: Gtk.Widget) -> None:
+        """Popover: put a recording into a folder (or take it out)."""
+        pop = Gtk.Popover()
+        pop.set_parent(anchor)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2,
+                      margin_top=6, margin_bottom=6, margin_start=6, margin_end=6)
+        cap = Gtk.Label(label="In Ordner verschieben", xalign=0, margin_start=8,
+                        margin_bottom=4)
+        cap.add_css_class("caption-heading")
+        cap.add_css_class("dimmed")
+        box.append(cap)
+
+        def move(target: str) -> None:
+            pop.popdown()
+
+            def work():
+                r = recorder_call("set-folder", base, "--folder", target, timeout=10)
+                GLib.idle_add(done, r, target)
+            threading.Thread(target=work, daemon=True).start()
+
+        def done(r, target):
+            if "error" in r:
+                self._toast(f"Verschieben fehlgeschlagen: {r['error']}")
+            else:
+                self._toast(f"In „{target.split('/')[-1]}“ verschoben" if target
+                            else "Aus dem Ordner genommen")
+                self.refresh()
+            return False
+
+        for path in sorted(self._all_folders, key=str.casefold):
+            depth = path.count("/")
+            b = Gtk.Button()
+            b.add_css_class("flat")
+            lbl = Gtk.Label(label=path.split("/")[-1], xalign=0,
+                            margin_start=depth * 16)
+            if path == current:
+                lbl.add_css_class("accent")
+            b.set_child(lbl)
+            b.connect("clicked", lambda _b, x=path: move(x))
+            box.append(b)
+        if current:
+            out = Gtk.Button()
+            out.add_css_class("flat")
+            out.set_child(Gtk.Label(label="Aus dem Ordner nehmen", xalign=0))
+            out.connect("clicked", lambda *_: move(""))
+            box.append(out)
+        if not self._all_folders:
+            hint = Gtk.Label(label="Noch keine Ordner. Links bei „Ordner“ mit + anlegen.",
+                             wrap=True, max_width_chars=28, xalign=0, margin_start=8)
+            hint.add_css_class("dimmed")
+            box.append(hint)
+        pop.set_child(box)
+        pop.connect("closed", lambda p: GLib.idle_add(p.unparent))
+        pop.popup()
 
     def _status_line(self, item):
         # Slim on purpose: transcript/notes state lives in the leading icon,
         # source + more detail on the detail page.
         kinds = {"meeting": "Meeting", "vorlesung": "Vorlesung", "memo": "Sprachmemo"}
+        folder = str(item.get("folder") or "")
+        shown_folder = folder if folder and folder != self._folder_filter else ""
         parts = [kinds.get(str(item.get("kind", "")), ""),
-                 fmt_duration(item.get("duration_seconds", 0))]
-        try:
-            parts.append(fmt_size((RECORDINGS_DIR / f"{item['base']}.opus").stat().st_size))
-        except OSError:
+                 fmt_duration(item.get("duration_seconds", 0)),
+                 shown_folder.replace("/", " › ")]
+        if not (RECORDINGS_DIR / f"{item['base']}.opus").exists():
             parts.append("Audio entfernt")
         return " · ".join(p for p in parts if p)
 
@@ -2260,6 +2481,13 @@ class RecorderView(Gtk.Box):
             b.add_css_class("flat")
             b.connect("clicked", lambda _b, x=base: self._transcribe(x))
             row.add_suffix(b)
+        move = Gtk.Button(icon_name="folder-symbolic", valign=Gtk.Align.CENTER)
+        move.add_css_class("flat")
+        move.add_css_class("row-actions")
+        move.set_tooltip_text("In Ordner verschieben")
+        move.connect("clicked", lambda b, x=base, cur=str(item.get("folder") or ""):
+                     self._move_menu(x, cur, b))
+        row.add_suffix(move)
         trash = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER)
         trash.add_css_class("flat")
         trash.add_css_class("row-actions")
@@ -4982,34 +5210,74 @@ class SettingsWindow(Adw.ApplicationWindow):
         self.toasts = Adw.ToastOverlay()
         self.set_content(self.toasts)
 
+        # Layout: a sidebar (areas, folders, record button) next to the
+        # content. Narrow windows collapse it into one column (HIG pattern).
+        self.split = Adw.NavigationSplitView()
+        self.split.set_min_sidebar_width(230)
+        self.split.set_max_sidebar_width(280)
+        self.toasts.set_child(self.split)
+
+        # ── content ───────────────────────────────────────────────────────
         toolbar = Adw.ToolbarView()
         toolbar.add_css_class("paper")
-        self.toasts.set_child(toolbar)
-
         header = Adw.HeaderBar()
         header.add_css_class("flat")
+        header.set_title_widget(Gtk.Box())  # the page itself carries the title
         toolbar.add_top_bar(header)
-
         self.stack = Adw.ViewStack()
         if hasattr(self.stack, "set_enable_transitions"):
             self.stack.set_enable_transitions(True)  # subtle crossfade between views
-        switcher = Adw.ViewSwitcher(policy=Adw.ViewSwitcherPolicy.WIDE)
-        switcher.set_stack(self.stack)
-        header.set_title_widget(switcher)
         toolbar.set_content(self.stack)
+        self._content_page = Adw.NavigationPage(title="Diktieren", child=toolbar)
+        self.split.set_content(self._content_page)
 
-        # Narrow windows: the switcher moves into a bottom bar (HIG pattern).
-        self.switcher_bar = Adw.ViewSwitcherBar()
-        self.switcher_bar.set_stack(self.stack)
-        toolbar.add_bottom_bar(self.switcher_bar)
+        # ── sidebar ───────────────────────────────────────────────────────
+        side_tb = Adw.ToolbarView()
+        side_head = Adw.HeaderBar()
+        side_head.add_css_class("flat")
+        side_head.set_title_widget(Adw.WindowTitle(title="Whisper Dictation"))
+        side_tb.add_top_bar(side_head)
+        side_scroll = Gtk.ScrolledWindow(vexpand=True)
+        side_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self._nav = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
+        self._nav.add_css_class("navigation-sidebar")
+        self._nav.connect("row-activated", self._on_nav_activated)
+        side_scroll.set_child(self._nav)
+        side_tb.set_content(side_scroll)
+        self._folders: list[str] = []
+        self._folder_items: list = []
+        self._expanded: set[str] = set(self.config.get("sidebar_expanded", []))
+        self._nav_syncing = False
+
+        bottom = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
+                         margin_top=8, margin_bottom=12, margin_start=12, margin_end=12)
+        self._side_rec_btn = Gtk.Button()
+        self._side_rec_btn.add_css_class("record-pill")
+        self._side_rec_content = Adw.ButtonContent(icon_name="media-record-symbolic",
+                                                   label="Neue Aufnahme")
+        self._side_rec_btn.set_child(self._side_rec_content)
+        self._side_rec_btn.set_tooltip_text("Lange Aufnahme starten: Call, Vorlesung, Meeting")
+        self._side_rec_btn.connect("clicked", self._on_side_record)
+        bottom.append(self._side_rec_btn)
+        self._source_values = ["both", "system", "mic"]
+        self._source_drop = Gtk.DropDown.new_from_strings(
+            ["Mikrofon + Systemton", "Nur Systemton", "Nur Mikrofon"])
+        self._source_drop.add_css_class("flat")
+        self._source_drop.set_halign(Gtk.Align.CENTER)
+        cur_src = str(self.config.get("recorder_source", "both"))
+        self._source_drop.set_selected(
+            self._source_values.index(cur_src) if cur_src in self._source_values else 0)
+        self._source_drop.connect("notify::selected", self._on_side_source)
+        bottom.append(self._source_drop)
+        side_tb.add_bottom_bar(bottom)
+        self.split.set_sidebar(Adw.NavigationPage(title="Whisper Dictation", child=side_tb))
+
         try:
-            bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 620sp"))
-            self._narrow_title = Adw.WindowTitle(title="Whisper Dictation")
-            bp.add_setter(header, "title-widget", self._narrow_title)
-            bp.add_setter(self.switcher_bar, "reveal", True)
+            bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 640sp"))
+            bp.add_setter(self.split, "collapsed", True)
             self.add_breakpoint(bp)
         except Exception:
-            pass  # very old libadwaita: keep the header switcher only
+            pass
 
         menu = Gio.Menu()
         section = Gio.Menu()
@@ -5027,10 +5295,10 @@ class SettingsWindow(Adw.ApplicationWindow):
         menu.append_section(None, section)
         menu_button = Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu)
         menu_button.set_tooltip_text("Hauptmenü")
-        header.pack_end(menu_button)
+        side_head.pack_end(menu_button)
 
-        # Recorder-tab actions live in the header bar, GNOME-style; they
-        # appear only while the Rekorder view is active (_on_view_changed).
+        # Recording actions live in the content header; they appear only
+        # while the Aufnahmen view is active (_on_view_changed).
         self._rec_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL,
                                     spacing=0, visible=False)
         rec_import = Gtk.Button(icon_name="document-open-symbolic")
@@ -5041,46 +5309,257 @@ class SettingsWindow(Adw.ApplicationWindow):
         self._rec_actions.append(rec_import)
         rec_opts = Gtk.Button(icon_name="emblem-system-symbolic")
         rec_opts.add_css_class("flat")
-        rec_opts.set_tooltip_text("Rekorder-Optionen — Geräte, Modell, Automatik")
+        rec_opts.set_tooltip_text("Aufnahme-Optionen — Geräte, Modell, Automatik")
         rec_opts.connect("clicked", lambda *_: self.recorder._open_recorder_options())
         self._rec_actions.append(rec_opts)
-        header.pack_start(self._rec_actions)
+        header.pack_end(self._rec_actions)
         for name, handler in (
             ("prefs", self._on_prefs), ("shortcuts", self._on_shortcuts),
             ("restart", self._on_restart), ("stop", self._on_stop),
             ("log", self._on_log), ("diagnose", self._on_diagnose),
             ("about", self._on_about), ("search", self._on_search),
             ("record", self._on_record_accel),
-            ("view1", lambda *_: self.stack.set_visible_child_name("werkbank")),
-            ("view2", lambda *_: self.stack.set_visible_child_name("rekorder")),
-            ("view3", lambda *_: self.stack.set_visible_child_name("verlauf")),
+            ("view1", lambda *_: self._show_view("werkbank")),
+            ("view2", lambda *_: self._show_view("rekorder")),
+            ("view3", lambda *_: self._show_view("verlauf")),
         ):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", handler)
             self.add_action(action)
 
-        # ── Werkbank (Hauptansicht) ──────────────────────────────────────────
+        # ── Diktieren (Hauptansicht) ─────────────────────────────────────────
         self.workbench = WorkbenchView(toast_cb=self._toast)
         self.stack.add_titled_with_icon(
-            self.workbench, "werkbank", "Werkbank", "audio-input-microphone-symbolic")
+            self.workbench, "werkbank", "Diktieren", "audio-input-microphone-symbolic")
 
-        # ── Rekorder (Langaufnahme: Vorlesungen / Calls) ─────────────────────
-        self.recorder = RecorderView(toast_cb=self._toast)
+        # ── Aufnahmen (Langaufnahme: Vorlesungen / Calls) ────────────────────
+        self.recorder = RecorderView(toast_cb=self._toast, folders_cb=self._on_folders)
         self.stack.add_titled_with_icon(
-            self.recorder, "rekorder", "Rekorder", "media-record-symbolic")
+            self.recorder, "rekorder", "Aufnahmen", "media-record-symbolic")
+        self.recorder.timer_label.connect(
+            "notify::visible", lambda *_: self._sync_side_record())
 
         # ── Verlauf ──────────────────────────────────────────────────────────
         self._history_rows = []
         self.stack.add_titled_with_icon(
             self._build_history_page(), "verlauf", "Verlauf", "document-open-recent-symbolic")
 
+        self._rebuild_sidebar()
 
-        # Open on the Werkbank.
+        # Open on Diktieren.
         self.stack.set_visible_child_name("werkbank")
         self.stack.connect("notify::visible-child-name", self._on_view_changed)
         self._on_view_changed()
         # Stop meter/playback processes and persist the geometry on close.
         self.connect("close-request", self._on_close)
+
+    # ── Sidebar ─────────────────────────────────────────────────────────────
+
+    VIEWS = (("werkbank", "Diktieren", "audio-input-microphone-symbolic"),
+             ("rekorder", "Aufnahmen", "media-record-symbolic"),
+             ("verlauf", "Verlauf", "document-open-recent-symbolic"))
+
+    def _side_row(self, icon: str, label: str, count: str = "", depth: int = 0,
+                  expander: Gtk.Widget | None = None) -> Gtk.ListBoxRow:
+        row = Gtk.ListBoxRow()
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10,
+                      margin_start=depth * 18)
+        if expander is not None:
+            box.append(expander)
+        box.append(Gtk.Image(icon_name=icon))
+        lbl = Gtk.Label(label=label, xalign=0, hexpand=True,
+                        ellipsize=Pango.EllipsizeMode.END)
+        box.append(lbl)
+        if count:
+            c = Gtk.Label(label=count)
+            c.add_css_class("dimmed")
+            c.add_css_class("numeric")
+            box.append(c)
+        row.set_child(box)
+        return row
+
+    def _rebuild_sidebar(self) -> None:
+        keep = getattr(self._nav.get_selected_row(), "_target", None)
+        self._nav_syncing = True
+        child = self._nav.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self._nav.remove(child)
+            child = nxt
+        total = len(self._folder_items)
+        for name, label, icon in self.VIEWS:
+            count = str(total) if name == "rekorder" and total else ""
+            row = self._side_row(icon, label, count)
+            row._target = ("view", name)
+            self._nav.append(row)
+
+        head = Gtk.ListBoxRow(selectable=False, activatable=False)
+        hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, margin_top=14)
+        hl = Gtk.Label(label="Ordner", xalign=0, hexpand=True)
+        hl.add_css_class("caption-heading")
+        hl.add_css_class("dimmed")
+        hbox.append(hl)
+        add = Gtk.Button(icon_name="list-add-symbolic", valign=Gtk.Align.CENTER)
+        add.add_css_class("flat")
+        add.add_css_class("circular")
+        add.set_tooltip_text("Neuer Ordner")
+        add.connect("clicked", lambda *_: self._new_folder_dialog())
+        hbox.append(add)
+        head.set_child(hbox)
+        self._nav.append(head)
+
+        folders = sorted(self._folders, key=str.casefold)
+        if not folders:
+            hint = Gtk.ListBoxRow(selectable=False, activatable=False)
+            hl = Gtk.Label(label="Noch keine Ordner. Mit + anlegen.", xalign=0, wrap=True)
+            hl.add_css_class("dimmed")
+            hl.add_css_class("caption")
+            hint.set_child(hl)
+            self._nav.append(hint)
+        for path in folders:
+            parts = path.split("/")
+            parents = ["/".join(parts[:i]) for i in range(1, len(parts))]
+            if any(p not in self._expanded for p in parents):
+                continue  # inside a collapsed folder
+            has_kids = any(f.startswith(path + "/") for f in folders)
+            if has_kids:
+                exp = Gtk.Button(icon_name="pan-down-symbolic" if path in self._expanded
+                                 else "pan-end-symbolic", valign=Gtk.Align.CENTER)
+                exp.add_css_class("flat")
+                exp.add_css_class("circular")
+                exp.add_css_class("folder-expander")
+                exp.connect("clicked", lambda _b, pth=path: self._toggle_expand(pth))
+            else:
+                exp = Gtk.Box()
+                exp.set_size_request(24, -1)
+            n = sum(1 for i in self._folder_items
+                    if (i.get("folder") or "") == path
+                    or (i.get("folder") or "").startswith(path + "/"))
+            row = self._side_row("folder-symbolic", parts[-1], str(n) if n else "",
+                                 depth=len(parts) - 1, expander=exp)
+            row._target = ("folder", path)
+            self._nav.append(row)
+        self._select_target(keep or ("view", self.stack.get_visible_child_name()
+                                     if hasattr(self, "workbench") else "werkbank"))
+        self._nav_syncing = False
+
+    def _select_target(self, target) -> None:
+        row = self._nav.get_first_child()
+        while row is not None:
+            if getattr(row, "_target", None) == target:
+                self._nav.select_row(row)
+                return
+            row = row.get_next_sibling()
+
+    def _toggle_expand(self, path: str) -> None:
+        if path in self._expanded:
+            self._expanded.discard(path)
+        else:
+            self._expanded.add(path)
+        try:
+            cfg = load_config()
+            cfg["sidebar_expanded"] = sorted(self._expanded)
+            save_config(cfg)
+        except Exception:
+            pass
+        self._rebuild_sidebar()
+
+    def _on_folders(self, folders: list, items: list) -> None:
+        self._folders = list(folders)
+        self._folder_items = list(items)
+        self._rebuild_sidebar()
+
+    def _show_view(self, name: str) -> None:
+        if name == "rekorder":
+            self.recorder.set_folder_filter(None)
+        self.stack.set_visible_child_name(name)
+        self._select_target(("view", name))
+
+    def _on_nav_activated(self, _box, row) -> None:
+        if self._nav_syncing:
+            return
+        kind, value = getattr(row, "_target", (None, None))
+        if kind == "view":
+            if value == "rekorder":
+                self.recorder.set_folder_filter(None)
+            self.stack.set_visible_child_name(value)
+        elif kind == "folder":
+            self.recorder.set_folder_filter(value)
+            self.stack.set_visible_child_name("rekorder")
+        self.split.set_show_content(True)
+
+    def _new_folder_dialog(self, parent: str | None = None) -> None:
+        sel = getattr(self._nav.get_selected_row(), "_target", None)
+        if parent is None and sel and sel[0] == "folder":
+            parent = sel[1]
+        dlg = Adw.AlertDialog(heading="Neuer Ordner",
+                              body="Ordner können ineinander liegen, z. B. Uni › Verteilte Systeme.")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        entry = Gtk.Entry(placeholder_text="Name, z. B. Fuhrmann", activates_default=True)
+        box.append(entry)
+        choices = ["Ganz oben"] + sorted(self._folders, key=str.casefold)
+        drop = Gtk.DropDown.new_from_strings(
+            [c if i == 0 else "In: " + c.replace("/", " › ") for i, c in enumerate(choices)])
+        if parent in choices:
+            drop.set_selected(choices.index(parent))
+        box.append(drop)
+        dlg.set_extra_child(box)
+        dlg.add_response("cancel", "Abbrechen")
+        dlg.add_response("ok", "Anlegen")
+        dlg.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_default_response("ok")
+
+        def on_resp(_d, resp):
+            if resp != "ok":
+                return
+            name = entry.get_text().replace("/", " ").strip()
+            if not name:
+                return
+            base = choices[drop.get_selected()] if drop.get_selected() > 0 else ""
+            path = f"{base}/{name}" if base else name
+            cfg = load_config()
+            folders = [str(f) for f in cfg.get("recorder_folders", [])]
+            if path not in folders:
+                folders.append(path)
+            cfg["recorder_folders"] = folders
+            save_config(cfg)
+            if base:
+                self._expanded.add(base)
+            self._folders = sorted(set(self._folders) | {path})
+            self._rebuild_sidebar()
+            self._select_target(("folder", path))
+            self.recorder.set_folder_filter(path)
+            self.stack.set_visible_child_name("rekorder")
+            self._toast(f"Ordner „{name}“ angelegt")
+        dlg.connect("response", on_resp)
+        dlg.present(self)
+
+    def _on_side_record(self, *_a) -> None:
+        self._show_view("rekorder")
+        self.recorder._toggle_record()
+
+    def _sync_side_record(self) -> None:
+        live = self.recorder.timer_label.get_visible()
+        self._side_rec_content.set_label("Aufnahme beenden" if live else "Neue Aufnahme")
+        self._side_rec_content.set_icon_name(
+            "media-playback-stop-symbolic" if live else "media-record-symbolic")
+        if live:
+            self._side_rec_btn.add_css_class("record-live")
+        else:
+            self._side_rec_btn.remove_css_class("record-live")
+        self._source_drop.set_sensitive(not live)
+
+    def _on_side_source(self, drop, _p) -> None:
+        value = self._source_values[drop.get_selected()]
+        try:
+            cfg = load_config()
+            cfg["recorder_source"] = value
+            save_config(cfg)
+        except Exception:
+            pass
+        rec = getattr(self, "recorder", None)
+        if rec is not None and getattr(rec, "_source_toggle", None) is not None:
+            rec._source_toggle.set_active_name(value)
 
     def _on_close(self, *_a) -> bool:
         self.recorder.on_hidden()
@@ -5135,7 +5614,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             dlg.present(self)
 
     def _on_search(self, *_a) -> None:
-        self.stack.set_visible_child_name("verlauf")
+        self._show_view("verlauf")
         self._history_search.grab_focus()
 
     def _on_record_accel(self, *_a) -> None:
@@ -5145,6 +5624,11 @@ class SettingsWindow(Adw.ApplicationWindow):
     def _on_view_changed(self, *_a) -> None:
         name = self.stack.get_visible_child_name()
         self._rec_actions.set_visible(name == "rekorder")
+        titles = {v: label for v, label, _i in self.VIEWS}
+        self._content_page.set_title(titles.get(name, "Whisper Dictation"))
+        sel = getattr(self._nav.get_selected_row(), "_target", None)
+        if not (name == "rekorder" and sel and sel[0] == "folder"):
+            self._select_target(("view", name))
         if name == "verlauf":
             self._refresh_history()
         if name == "rekorder":

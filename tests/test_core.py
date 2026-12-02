@@ -382,5 +382,15 @@ class TestSpeakerTranscript(unittest.TestCase):
         self.assertIn("[00:05] Sprecher 2: Lange Antwort.", out)
 
 
+class TestFolders(unittest.TestCase):
+    def test_normalize_folder(self):
+        import importlib
+        recorder = importlib.import_module("recorder")
+        self.assertEqual(recorder.normalize_folder(" Uni / Verteilte Systeme/ "),
+                         "Uni/Verteilte Systeme")
+        self.assertEqual(recorder.normalize_folder("//"), "")
+        self.assertEqual(recorder.normalize_folder("Fuhrmann"), "Fuhrmann")
+
+
 if __name__ == "__main__":
     unittest.main()

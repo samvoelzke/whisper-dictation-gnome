@@ -1507,6 +1507,7 @@ def cmd_list(_args: argparse.Namespace) -> int:
             "source": meta.get("source", ""),
             "duration_seconds": meta.get("duration_seconds", 0),
             "kind": meta.get("kind", ""),
+            "folder": str(meta.get("folder", "") or ""),
             "recording": base == active,
             "transcribed": txt.exists() and prog.get("status") == "done",
             "transcribe_status": prog.get("status", ""),
@@ -1516,7 +1517,46 @@ def cmd_list(_args: argparse.Namespace) -> int:
                 or bool(_read_json(RECORDINGS_DIR / f"{base}.notes.json", []))
             ),
         })
-    print(json.dumps({"recordings": items, "active": active}))
+    # Folders: every folder a recording sits in, plus empty ones the user
+    # created in the GUI (kept in the config so they survive with 0 items).
+    folders = {normalize_folder(i["folder"]) for i in items if i["folder"]}
+    try:
+        folders |= {normalize_folder(f) for f in load_config().get("recorder_folders", [])}
+    except Exception:  # noqa: BLE001 — a broken config must not hide recordings
+        pass
+    # Every parent of a nested folder is a folder too ('Uni/VS' -> 'Uni').
+    for f in list(folders):
+        parts = f.split("/")
+        folders.update("/".join(parts[:i]) for i in range(1, len(parts)))
+    folders.discard("")
+    print(json.dumps({"recordings": items, "active": active,
+                      "folders": sorted(folders, key=str.casefold)}))
+    return 0
+
+
+def normalize_folder(path: str) -> str:
+    """'Uni / Verteilte Systeme/' -> 'Uni/Verteilte Systeme'. Folders nest
+    with '/'; empty segments and surrounding spaces are dropped."""
+    return "/".join(seg.strip() for seg in str(path).split("/") if seg.strip())
+
+
+def cmd_set_folder(args: argparse.Namespace) -> int:
+    """Put a recording into a folder ('' takes it out of any folder)."""
+    meta_path = RECORDINGS_DIR / f"{args.base}.meta.json"
+    if not meta_path.exists():
+        print(json.dumps({"error": "not_found", "base": args.base}))
+        return 1
+    folder = normalize_folder(args.folder or "")
+    if len(folder) > 200 or "\n" in folder:
+        print(json.dumps({"error": "bad_name", "base": args.base}))
+        return 1
+    meta = _read_json(meta_path, {})
+    if folder:
+        meta["folder"] = folder
+    else:
+        meta.pop("folder", None)
+    _write_json(meta_path, meta)
+    print(json.dumps({"base": args.base, "folder": folder}))
     return 0
 
 
@@ -1609,6 +1649,11 @@ def main() -> int:
     s.add_argument("--speakers", type=int, default=0,
                    help="exact number of speakers if known (0 = detect)")
     s.set_defaults(func=cmd_diarize)
+
+    s = sub.add_parser("set-folder")
+    s.add_argument("base")
+    s.add_argument("--folder", default="")
+    s.set_defaults(func=cmd_set_folder)
 
     s = sub.add_parser("delete")
     s.add_argument("base")
