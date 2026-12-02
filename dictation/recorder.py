@@ -1092,6 +1092,14 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
             extract_tasks(base, cfg)
         except Exception as exc:  # noqa: BLE001 — best effort
             print(f"[recorder] tasks skipped: {exc}", file=sys.stderr, flush=True)
+    if cfg.get("memory_enabled", True):
+        _progress(total, "memory", segs)
+        try:
+            import memory
+            memory.sync()
+            memory.learn(f"rec:{base}", cfg)
+        except Exception as exc:  # noqa: BLE001 — best effort
+            print(f"[recorder] memory skipped: {exc}", file=sys.stderr, flush=True)
     _progress(total, "done", segs)
     _notify("Transkription fertig", f"{base} ({chars} Zeichen)")
     print(json.dumps({"base": base, "status": "done", "chars": chars}))
@@ -1847,6 +1855,7 @@ def cmd_ask(args: argparse.Namespace) -> int:
         "Nenne, wo passend, die [mm:ss]-Zeitmarke(n) aus dem Transkript, an "
         "denen die Stelle vorkommt."
     ) + _speaker_hint(transcript)
+    system += _memory_context(question, exclude=f"rec:{base}", passages=4)
     blocks = _split_words(transcript, 3000)
     if len(blocks) == 1:
         answer = _ollama_chat(
@@ -1872,6 +1881,225 @@ def cmd_ask(args: argparse.Namespace) -> int:
                 + "\n\n".join(relevant) + f"\n\nFrage: {question}",
                 timeout=420)
     print(json.dumps({"base": base, "answer": answer}))
+    return 0
+
+
+# ── memory: assistant, pasted messages, sync ─────────────────────────────────
+
+def _memory_context(question: str, exclude: str | None = None, passages: int = 4) -> str:
+    """Background knowledge for the per-recording AI: a few facts and passages
+    from OTHER recordings/messages. Empty when the memory is unavailable."""
+    try:
+        import memory
+        facts = memory.relevant_facts(question, k=8)
+        hits = memory.search(question, k=passages, exclude_item=exclude)
+    except Exception:
+        return ""
+    if not facts and not hits:
+        return ""
+    out = ["\n\nHintergrundwissen aus Sams Gedaechtnis (nur nutzen, wenn es zur Frage "
+           "passt; kennzeichne es dann als 'aus anderer Aufnahme/Nachricht'):"]
+    out += [f"- {f['subject']}: {f['text']}" for f in facts]
+    out += [memory.fmt_passage(i + 1, p) for i, p in enumerate(hits)]
+    return "\n".join(out)
+
+
+ASSISTANT_SYSTEM = (
+    "Du bist Sams persoenlicher Arbeits-Assistent mit Gedaechtnis. Sam ist Werkstudent "
+    "und macht KI-Workflows und Automatisierungen; in Transkripten ist er 'Ich'. "
+    "Du kennst seine Aufnahmen (Meetings, Vorlesungen, Memos), eingefuegte Nachrichten "
+    "(z. B. E-Mails vom Chef), Aufgaben und frueheren Gespraeche mit dir - aber nur "
+    "ueber die unten mitgegebenen Fakten, Aufgaben und Quellen [Q1], [Q2] ... "
+    "Antworte auf Deutsch, konkret und knapp. Stuetze jede inhaltliche Aussage auf die "
+    "Quellen und nenne sie in eckigen Klammern, z. B. [Q2]. Wenn die Quellen etwas nicht "
+    "hergeben, sag das ehrlich und schlag vor, wo es stehen koennte. Erfinde keine "
+    "Termine, Namen oder Zahlen. Auftraege (E-Mail entwerfen, Plan machen, Liste "
+    "erstellen) fuehrst du direkt aus."
+)
+
+
+def assistant_answer(question: str, cfg: dict[str, Any] | None = None) -> dict:
+    import memory
+    cfg = cfg or load_config()
+    try:
+        memory.sync()
+    except Exception as exc:  # noqa: BLE001 — answer from what is indexed
+        print(f"[assistant] sync failed: {exc}", file=sys.stderr, flush=True)
+    history = _read_json(memory.ASSISTANT_CHAT, [])
+    recent = history[-6:] if isinstance(history, list) else []
+    # follow-up questions ("und bis wann?") need the previous turn for search
+    query = question if not recent else f"{recent[-1].get('q', '')}\n{question}"
+    facts = memory.relevant_facts(query, k=15)
+    hits = memory.search(query, k=int(cfg.get("memory_passages", 10)),
+                         kinds=None)
+    tasks = memory.open_tasks_text(25)
+    today = datetime.now()
+    weekday = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag",
+               "Sonntag")[today.weekday()]
+    parts = [f"Heute ist {weekday}, der {today:%d.%m.%Y}."]
+    if facts:
+        parts.append("Bekannte Fakten:\n" + "\n".join(
+            f"- {f['subject']}: {f['text']}" for f in facts))
+    if tasks:
+        parts.append("Offene Aufgaben von Sam:\n" + tasks)
+    if hits:
+        parts.append("Quellen:\n\n" + "\n\n".join(
+            memory.fmt_passage(i + 1, p) for i, p in enumerate(hits)))
+    else:
+        parts.append("Quellen: (keine passenden gefunden)")
+    if recent:
+        parts.append("Bisheriges Gespraech (nur zum Verstaendnis von Rueckfragen):\n" +
+                     "\n".join(f"Sam: {h.get('q', '')}\nDu: {str(h.get('a', ''))[:600]}"
+                               for h in recent))
+    user = "\n\n".join(parts) + f"\n\nSams Frage: {question}"
+    answer = llm_chat(cfg, [{"role": "system", "content": ASSISTANT_SYSTEM},
+                            {"role": "user", "content": user}],
+                      temperature=0.3, timeout=600)
+    sources = []
+    for i, p in enumerate(hits, 1):
+        if f"[Q{i}]" in str(answer):
+            sources.append({"n": i, "kind": p["kind"], "ref": p["ref"], "title": p["title"],
+                            "start": p.get("start"), "created": p.get("created", "")})
+    entry = {"q": question, "a": str(answer).strip(), "sources": sources,
+             "at": today.isoformat(timespec="seconds")}
+    history = history if isinstance(history, list) else []
+    history.append(entry)
+    _write_json(memory.ASSISTANT_CHAT, history[-500:])
+    return entry
+
+
+def cmd_assistant(args: argparse.Namespace) -> int:
+    try:
+        r = assistant_answer(args.question)
+    except Exception as exc:  # noqa: BLE001
+        r = {"error": str(exc)[:300]}
+    print(json.dumps(r, ensure_ascii=False))
+    return 1 if "error" in r else 0
+
+
+INBOX_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string"},
+        "image_text": {"type": "string"},
+        "tasks": TASKS_SCHEMA["properties"]["tasks"],
+    },
+    "required": ["title", "tasks"],
+}
+
+INBOX_SYSTEM = (
+    "Du bekommst eine Arbeitsanweisung, die Sam eingefuegt hat: meist eine E-Mail oder "
+    "Chatnachricht (oft von seinem Chef), als Text und/oder Screenshot. Finde alle "
+    "Aufgaben, die SAM erledigen soll. Antworte nur mit JSON: "
+    '{"title", "image_text", "tasks": [{"task", "priority", "mine", "owner", "from", '
+    '"due", "time"}]}.\n'
+    "- title: kurzer Betreff (max. 8 Woerter), z. B. 'Mail Björn: Reports freischalten'.\n"
+    "- image_text: bei einem Bild der erkannte Text (gekuerzt auf das Wesentliche), sonst ''.\n"
+    "- task: klar und umsetzbar, beginnt mit einem Verb, max. 15 Woerter. mine: true fuer "
+    "Sams Aufgaben, false fuer Aufgaben anderer (owner = deren Name). from: Absender.\n"
+    "- priority: 'hoch' = dringend, wichtig, nahe Frist oder vom Chef klar gefordert; "
+    "'mittel' = normale Arbeit; 'niedrig' = optional, 'wenn Zeit ist'.\n"
+    "- due: Frist wie genannt, relative Angaben in ein Datum umrechnen, wenn moeglich "
+    "(z. B. 'bis Freitag 05.12.'), sonst ''. time: ''.\n"
+    "Keine Duplikate, nur echte Aufgaben."
+)
+
+
+def inbox_add(text: str, image: str | None, cfg: dict[str, Any] | None = None) -> dict:
+    import shutil as _sh
+    import memory
+    cfg = cfg or load_config()
+    text = (text or "").strip()
+    if not text and not image:
+        return {"error": "Nichts eingefügt"}
+    memory.INBOX_DIR.mkdir(parents=True, exist_ok=True)
+    now = datetime.now()
+    item_id = now.strftime("%Y%m%d-%H%M%S")
+    files = []
+    image_name = ""
+    if image:
+        src = Path(image)
+        image_name = f"{item_id}{src.suffix or '.png'}"
+        dest = memory.INBOX_DIR / image_name
+        _sh.copy2(src, dest)
+        files.append(dest)
+    weekday = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag",
+               "Sonntag")[now.weekday()]
+    background = _memory_context(text or "E-Mail Chef Aufgabe", passages=2)
+    user = (f"Heute ist {weekday}, der {now:%d.%m.%Y}.{background}\n\n"
+            f"Eingefuegter Text:\n{text or '(nur Bild)'}")
+    data = llm_chat(cfg, [{"role": "system", "content": INBOX_SYSTEM},
+                          {"role": "user", "content": user}],
+                    temperature=0.2, timeout=600, json_schema=INBOX_SCHEMA,
+                    files=files or None)
+    data = data if isinstance(data, dict) else {}
+    tasks = []
+    for it in data.get("tasks", []) or []:
+        if not isinstance(it, dict) or not str(it.get("task", "")).strip():
+            continue
+        prio = str(it.get("priority", "mittel")).lower()
+        tasks.append({"task": str(it["task"]).strip(),
+                      "priority": prio if prio in ("hoch", "mittel", "niedrig") else "mittel",
+                      "mine": bool(it.get("mine", True)),
+                      "owner": str(it.get("owner", "")).strip(),
+                      "from": str(it.get("from", "")).strip(),
+                      "due": str(it.get("due", "")).strip(), "time": "", "done": False})
+    item = {"id": item_id, "created": now.isoformat(timespec="seconds"),
+            "title": str(data.get("title") or "Nachricht").strip()[:80],
+            "text": text, "image": image_name,
+            "image_text": str(data.get("image_text", "")).strip(),
+            "tasks": tasks, "provider": str(cfg.get("llm_provider", "ollama"))}
+    _write_json(memory.INBOX_DIR / f"{item_id}.json", item)
+    return {"id": item_id, "title": item["title"], "tasks": len(tasks),
+            "mine": sum(1 for t in tasks if t["mine"])}
+
+
+def cmd_inbox_add(args: argparse.Namespace) -> int:
+    text = args.text or ""
+    if args.text_file:
+        text = Path(args.text_file).read_text(encoding="utf-8")
+    try:
+        r = inbox_add(text, args.image or None)
+    except Exception as exc:  # noqa: BLE001
+        r = {"error": str(exc)[:300]}
+    print(json.dumps(r, ensure_ascii=False))
+    if "error" not in r and not args.no_learn:
+        try:  # remember who/what it was about (after the answer is out)
+            import memory
+            memory.sync()
+            memory.learn(f"inbox:{r['id']}")
+        except Exception as exc:  # noqa: BLE001
+            print(f"[inbox] learning skipped: {exc}", file=sys.stderr, flush=True)
+    return 1 if "error" in r else 0
+
+
+def cmd_memory_sync(args: argparse.Namespace) -> int:
+    import memory
+    try:
+        r = memory.sync()
+        learned = 0
+        if args.learn:
+            cfg = load_config()
+            for item_id in memory.unlearned_items()[: args.max_learn]:
+                try:
+                    memory.learn(item_id, cfg)
+                    learned += 1
+                except Exception as exc:  # noqa: BLE001 — keep going
+                    print(f"[memory] learn {item_id}: {exc}", file=sys.stderr, flush=True)
+        r["learned"] = learned
+        r["facts"] = len(memory.all_facts())
+    except Exception as exc:  # noqa: BLE001
+        r = {"error": str(exc)[:300]}
+    print(json.dumps(r, ensure_ascii=False))
+    return 1 if "error" in r else 0
+
+
+def cmd_memory_search(args: argparse.Namespace) -> int:
+    import memory
+    print(json.dumps({"facts": memory.relevant_facts(args.query, k=10),
+                      "hits": [{k: v for k, v in h.items() if k != "text"} | {"text": h["text"][:200]}
+                               for h in memory.search(args.query, k=args.k)]},
+                     ensure_ascii=False, indent=2))
     return 0
 
 
@@ -2043,6 +2271,27 @@ def main() -> int:
     s.add_argument("base")
     s.set_defaults(func=cmd_tasks)
 
+    s = sub.add_parser("assistant")
+    s.add_argument("--question", required=True)
+    s.set_defaults(func=cmd_assistant)
+
+    s = sub.add_parser("inbox-add")
+    s.add_argument("--text", default="")
+    s.add_argument("--text-file", default="")
+    s.add_argument("--image", default="")
+    s.add_argument("--no-learn", action="store_true")
+    s.set_defaults(func=cmd_inbox_add)
+
+    s = sub.add_parser("memory-sync")
+    s.add_argument("--learn", action="store_true", help="also distil facts from new sources")
+    s.add_argument("--max-learn", type=int, default=20)
+    s.set_defaults(func=cmd_memory_sync)
+
+    s = sub.add_parser("memory-search")
+    s.add_argument("query")
+    s.add_argument("-k", type=int, default=10)
+    s.set_defaults(func=cmd_memory_search)
+
     s = sub.add_parser("organize")
     s.add_argument("base", nargs="?", default="")
     s.add_argument("--all", action="store_true", help="every recording")
@@ -2063,7 +2312,7 @@ def main() -> int:
     # same total compute, but typing/browsing stays smooth while it grinds.
     # record-* stays at normal priority — dropping live capture is worse.
     if args.cmd in ("transcribe", "diarize", "summarize", "chapters",
-                    "ask", "import", "organize", "tasks"):
+                    "ask", "import", "organize", "tasks", "memory-sync"):
         try:
             os.nice(10)
         except OSError:

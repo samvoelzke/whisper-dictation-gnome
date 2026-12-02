@@ -50,6 +50,25 @@ bin/whisper-dictation.sh --stop
 bin/open-whisper-dictation-settings.sh
 ```
 
+## Assistant and memory
+
+The app keeps a local long-term memory (`~/.local/share/whisper-dictation/memory.db`)
+over recordings, notes, tasks, pasted mails and earlier AI conversations:
+
+- **Hybrid search**: SQLite FTS5 (BM25) plus semantic vectors (Ollama `bge-m3`
+  if pulled, otherwise fastembed multilingual MiniLM, otherwise full text only),
+  fused with RRF, at most three passages per source, mild recency bonus.
+- **Facts**: after every new recording or mail the AI distils a few durable facts
+  (people and roles, projects, decisions, deadlines) and updates existing ones
+  instead of piling up. Visible and deletable under Assistent → Gedächtnis.
+- **Small context per question**: ~15 relevant facts, ~10 passages and the open
+  task list, never "everything", so answers stay sharp as the archive grows.
+- **Aufgaben → Mail einfügen** (or Ctrl+V on that page): paste a mail as text or
+  a screenshot; the AI extracts your tasks. Screenshots need the Claude provider.
+
+CLI: `recorder.py memory-sync [--learn]`, `memory-search "query"`,
+`assistant --question "…"`, `inbox-add --text-file mail.txt [--image shot.png]`.
+
 ## Configuration
 
 Config file: `~/.config/whisper-dictation/config.json` (see `dictation/config.example.json`). The most important keys:

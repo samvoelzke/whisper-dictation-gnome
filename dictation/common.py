@@ -608,16 +608,27 @@ def claude_status(timeout: int = 10) -> tuple[bool, str]:
 
 
 def claude_chat(cfg: dict[str, Any], system: str, user: str, *, timeout: int = 300,
-                json_schema: dict | None = None):
+                json_schema: dict | None = None, files: list | None = None):
     """One headless Claude call. Returns the text, or the parsed object
-    when json_schema is given."""
+    when json_schema is given. `files` (e.g. a pasted screenshot) are made
+    readable for Claude's Read tool; only their folder is shared."""
     path = claude_cli_path()
     if path is None:
         raise RuntimeError("Claude-CLI nicht gefunden. Installieren und einmal "
                            "„claude“ im Terminal starten, um dich mit deinem Abo anzumelden.")
     model = str(cfg.get("claude_model", "sonnet"))
+    turns = "4" if files else "1"
     base = [path, "-p", "--output-format", "json", "--permission-mode", "dontAsk",
-            "--model", model, "--max-turns", "1", "--no-session-persistence"]
+            "--model", model, "--max-turns", turns, "--no-session-persistence"]
+    cwd = None
+    if files:
+        folders = sorted({str(Path(f).resolve().parent) for f in files})
+        cwd = folders[0]
+        base += ["--allowedTools", "Read"]
+        for folder in folders:
+            base += ["--add-dir", folder]
+        user = ("Lies zuerst diese Datei(en) mit dem Read-Werkzeug: "
+                + ", ".join(str(Path(f).resolve()) for f in files) + "\n\n" + user)
     if system:
         base += ["--append-system-prompt", system]
     if json_schema is not None:
@@ -625,7 +636,7 @@ def claude_chat(cfg: dict[str, Any], system: str, user: str, *, timeout: int = 3
 
     def run(extra: list[str]):
         return subprocess.run(base + extra, input=user, capture_output=True, text=True,
-                              timeout=timeout, check=False)
+                              timeout=timeout, check=False, cwd=cwd)
     out = run(["--safe-mode"])
     if out.returncode != 0 and "safe-mode" in (out.stderr or ""):
         out = run([])  # older CLI without --safe-mode
@@ -669,11 +680,16 @@ def _messages_to_prompt(messages: list[dict[str, str]]) -> tuple[str, str]:
 
 def llm_chat(cfg: dict[str, Any], messages: list[dict[str, str]], *,
              temperature: float = 0.3, timeout: int = 300, think: bool = False,
-             json_schema: dict | None = None):
-    """Chat with whichever AI the user picked (Settings → KI-Anbieter)."""
+             json_schema: dict | None = None, files: list | None = None):
+    """Chat with whichever AI the user picked (Settings → KI-Anbieter).
+    Images (`files`) only work with Claude; the local model gets text only."""
     if str(cfg.get("llm_provider", "ollama")) == "claude":
         system, user = _messages_to_prompt(messages)
-        return claude_chat(cfg, system, user, timeout=timeout, json_schema=json_schema)
+        return claude_chat(cfg, system, user, timeout=timeout, json_schema=json_schema,
+                           files=files)
+    if files:
+        raise RuntimeError("Bilder kann nur Claude lesen. Bitte den Text einfügen "
+                           "oder unter Einstellungen → KI-Anbieter Claude wählen.")
     text = ollama_chat(cfg, messages, temperature=temperature, timeout=timeout, think=think)
     return parse_json_answer(text) if json_schema is not None else text
 

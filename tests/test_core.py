@@ -5,6 +5,7 @@ Run with the project venv:  .venv/bin/python -m unittest discover -s tests
 No third-party deps — stdlib unittest only. numpy is used by a couple of
 recorder helpers; those tests skip if numpy is missing.
 """
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -515,6 +516,126 @@ class TestLlmPrompt(unittest.TestCase):
 
     def test_parse_json_answer(self):
         self.assertEqual(common.parse_json_answer('Klar:\n```json\n{"a": 1}\n```'), {"a": 1})
+
+
+class TestMemory(unittest.TestCase):
+    """Long-term memory: indexing, hybrid search, facts, assistant, inbox."""
+
+    def setUp(self):
+        import importlib
+        import tempfile
+        from unittest import mock
+        try:
+            self.memory = importlib.import_module("memory")
+            self.recorder = importlib.import_module("recorder")
+        except Exception as exc:
+            self.skipTest(f"import: {exc}")
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.rec = root / "recordings"
+        self.rec.mkdir()
+        m = self.memory
+        patches = {"RECORDINGS_DIR": self.rec, "DATA_DIR": root,
+                   "DB_PATH": root / "memory.db", "VEC_PATH": root / "v.npy",
+                   "VEC_IDS_PATH": root / "i.npy", "INBOX_DIR": root / "inbox",
+                   "MANUAL_TASKS": root / "tasks.json",
+                   "ASSISTANT_CHAT": root / "assistant.json"}
+        self.patchers = [mock.patch.object(m, k, v) for k, v in patches.items()]
+        self.patchers.append(mock.patch.object(m, "embedder", return_value=None))
+        self.patchers.append(mock.patch.object(self.recorder, "RECORDINGS_DIR", self.rec))
+        for pt in self.patchers:
+            pt.start()
+        self._write("20261118-131622_Import", "Berechnete Felder im Vertriebsreport",
+                    "[00:16] Björn: Das ist wie ein berechnetes Feld, ich will das "
+                    "nicht vorher in der Datenbank berechnen.\n\n"
+                    "[00:32] Ich: Ich schaue mir das an und schicke dir ein Update per Mail.\n")
+        self._write("20260902-075635_Import", "Onboarding ERP",
+                    "[00:03] Sprecher 2: Wir haben das ERP von Version 15 auf Version 19 "
+                    "geupgradet, das läuft im Webbrowser.\n")
+
+    def tearDown(self):
+        for pt in self.patchers:
+            pt.stop()
+        self.tmp.cleanup()
+
+    def _write(self, base, title, text):
+        (self.rec / f"{base}.meta.json").write_text(json.dumps(
+            {"title": title, "created": f"{base[:4]}-{base[4:6]}-{base[6:8]}T10:00:00"}))
+        (self.rec / f"{base}.txt").write_text(text, encoding="utf-8")
+
+    def test_chunks_keep_time_and_speakers(self):
+        chunks = self.memory.chunk_transcript(
+            "[01:00] Björn: " + "wort " * 150 + "\n\n[03:00] Ich: ende")
+        self.assertEqual(chunks[0]["start"], 60)
+        self.assertIn("Björn", chunks[0]["speakers"])
+        self.assertTrue(chunks[0]["text"].startswith("Björn: wort"))
+        self.assertGreaterEqual(len(chunks), 2)
+
+    def test_sync_search_and_incremental(self):
+        r = self.memory.sync()
+        self.assertEqual(r["changed"], 2)
+        hits = self.memory.search("berechnetes Feld Datenbank")
+        self.assertEqual(hits[0]["ref"], "20261118-131622_Import")
+        self.assertEqual(hits[0]["start"], 16)
+        hits = self.memory.search("ERP Version 19")
+        self.assertEqual(hits[0]["ref"], "20260902-075635_Import")
+        self.assertEqual(self.memory.sync()["changed"], 0)  # nothing changed
+        (self.rec / "20260902-075635_Import.txt").unlink()
+        (self.rec / "20260902-075635_Import.meta.json").unlink()
+        self.assertEqual(self.memory.sync()["changed"], 1)  # removed source dropped
+        self.assertEqual(self.memory.search("ERP Version"), [])
+
+    def test_learn_adds_and_updates_facts(self):
+        self._write("20261118-131622_Import", "Berechnete Felder im Vertriebsreport",
+                    "[00:16] Björn: " + "Wir besprechen den Vertriebsreport und die Felder. " * 8)
+        self.memory.sync()
+        answers = [{"facts": [{"op": "add", "subject": "Björn",
+                               "text": "Björn ist Sams Chef bei Fuhrmann."}]}]
+
+        def fake(cfg, messages, **kw):
+            return answers.pop(0)
+        self.memory.learn("rec:20261118-131622_Import", {}, llm=fake)
+        facts = self.memory.relevant_facts("Wer ist Björn?")
+        self.assertEqual(facts[0]["text"], "Björn ist Sams Chef bei Fuhrmann.")
+        fid = facts[0]["id"]
+        answers.append({"facts": [{"op": "update", "id": fid, "subject": "Björn",
+                                   "text": "Björn ist Sams Chef und Teamleiter."}]})
+        self.memory.learn("rec:20261118-131622_Import", {}, llm=fake)
+        facts = self.memory.all_facts()
+        self.assertEqual(len(facts), 1)
+        self.assertIn("Teamleiter", facts[0]["text"])
+
+    def test_assistant_cites_sources_and_keeps_history(self):
+        from unittest import mock
+        seen = {}
+
+        def fake(cfg, messages, **kw):
+            seen["prompt"] = messages[-1]["content"]
+            return "Björn will das in der Anzeige rechnen [Q1]."
+        with mock.patch.object(self.recorder, "llm_chat", fake):
+            r = self.recorder.assistant_answer("Was will Björn beim Report?", {})
+        self.assertIn("[Q1]", seen["prompt"])
+        self.assertEqual(r["sources"][0]["ref"], "20261118-131622_Import")
+        hist = json.loads(self.memory.ASSISTANT_CHAT.read_text())
+        self.assertEqual(hist[-1]["q"], "Was will Björn beim Report?")
+
+    def test_inbox_add_extracts_tasks(self):
+        from unittest import mock
+
+        def fake(cfg, messages, **kw):
+            return {"title": "Mail Björn: Reports", "image_text": "",
+                    "tasks": [{"task": "Reports für Vertrieb freischalten", "priority": "hoch",
+                               "mine": True, "owner": "Ich", "from": "Björn", "due": "",
+                               "time": ""}]}
+        with mock.patch.object(self.recorder, "llm_chat", fake):
+            r = self.recorder.inbox_add("Hi Sam, bitte die Reports freischalten. Björn", None, {})
+        self.assertEqual(r["mine"], 1)
+        self.assertIn("Reports für Vertrieb freischalten", self.memory.open_tasks_text())
+
+    def test_images_need_claude(self):
+        with self.assertRaises(RuntimeError):
+            common.llm_chat({"llm_provider": "ollama"}, [{"role": "user", "content": "x"}],
+                            files=["/tmp/x.png"])
 
 
 if __name__ == "__main__":
