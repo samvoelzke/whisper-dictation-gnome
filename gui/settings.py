@@ -17,6 +17,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+from datetime import datetime
 import threading
 from pathlib import Path
 
@@ -685,6 +686,108 @@ def install_app_css() -> None:
         .spk-chip-me:hover {
           background: alpha(@accent_bg_color, 0.22);
         }
+        /* Recording detail: calm header, AI first */
+        .detail-title {
+          font-size: 1.75em;
+          font-weight: 800;
+          letter-spacing: -0.01em;
+        }
+        .people-btn {
+          padding: 2px 8px;
+          min-height: 0;
+        }
+        .mini-avatar {
+          min-width: 22px;
+          min-height: 22px;
+          border-radius: 9999px;
+          font-size: 0.68em;
+          font-weight: 700;
+          color: white;
+        }
+        .ov-title {
+          font-weight: 700;
+          font-size: 1.08em;
+        }
+        .ai-card {
+          padding: 18px 20px;
+          border-radius: 18px;
+          background: linear-gradient(135deg, alpha(@accent_bg_color, 0.10),
+                                      alpha(#9141ac, 0.08));
+        }
+        .ai-eyebrow {
+          font-size: 0.78em;
+          font-weight: 800;
+          letter-spacing: 0.08em;
+          color: @accent_color;
+        }
+        .ai-text {
+          font-size: 1.04em;
+          line-height: 1.5;
+        }
+        .ai-link {
+          color: @accent_color;
+          padding: 2px 6px;
+          min-height: 0;
+          font-weight: 600;
+        }
+        .ai-action {
+          background: @accent_bg_color;
+          color: @accent_fg_color;
+        }
+        .prio-high { color: #e01b24; }
+        .prio-mid { color: #e5a50a; }
+        .prio-low { color: alpha(@window_fg_color, 0.35); }
+        .ai-composer {
+          padding: 5px 5px 5px 16px;
+          border-radius: 9999px;
+          background: @view_bg_color;
+          box-shadow: 0 0 0 1px alpha(@accent_bg_color, 0.35),
+                      0 6px 22px alpha(@accent_bg_color, 0.14);
+        }
+        .ai-composer text {
+          font-size: 1.04em;
+          min-height: 34px;
+        }
+        .ai-spark {
+          color: @accent_color;
+          font-size: 1.15em;
+          margin-right: 6px;
+        }
+        .ai-send {
+          background: @accent_bg_color;
+          color: @accent_fg_color;
+        }
+        .ai-chip {
+          border-radius: 9999px;
+          padding: 3px 12px;
+          min-height: 0;
+          font-size: 0.86em;
+          font-weight: 500;
+          background: alpha(@window_fg_color, 0.06);
+        }
+        .ai-chip:hover {
+          background: alpha(@accent_bg_color, 0.14);
+        }
+        .ai-panel {
+          padding: 12px 14px 14px 16px;
+          border-radius: 20px;
+          background: @view_bg_color;
+          box-shadow: 0 0 0 1px alpha(@borders, 0.6),
+                      0 10px 30px alpha(black, 0.08);
+        }
+        .q-bubble {
+          padding: 8px 14px;
+          border-radius: 18px;
+          background: alpha(@accent_bg_color, 0.14);
+        }
+        .ai-avatar {
+          min-width: 26px;
+          min-height: 26px;
+          border-radius: 9999px;
+          color: white;
+          background: linear-gradient(135deg, @accent_bg_color, #9141ac);
+          font-size: 0.8em;
+        }
         /* Transcript as a conversation: avatar, name, time, text */
         .tr-chat {
           padding: 12px 0 48px 0;
@@ -725,6 +828,12 @@ def install_app_css() -> None:
           font-size: 1.05em;
           line-height: 1.55;
         }
+        .mini-avatar.spk-c0 { background: @accent_bg_color; }
+        .mini-avatar.spk-c1 { background: #26a269; }
+        .mini-avatar.spk-c2 { background: #e66100; }
+        .mini-avatar.spk-c3 { background: #9141ac; }
+        .mini-avatar.spk-c4 { background: #2190a4; }
+        .mini-avatar.spk-c5 { background: #c01c28; }
         .spk-avatar.spk-c0 { background: @accent_bg_color; }
         .spk-avatar.spk-c1 { background: #26a269; }
         .spk-avatar.spk-c2 { background: #e66100; }
@@ -2885,6 +2994,11 @@ class RecorderView(Gtk.Box):
 
     # ── detail page ──────────────────────────────────────────────────────────
     def _open_detail(self, base):
+        """A recording, Apple-style: title, one quiet meta line and two views.
+        'Überblick' is what the AI made of it (short summary, your tasks,
+        documents, chapters); 'Transkript' is the conversation itself. The
+        AI bar at the bottom is the main tool: ask anything or give an order,
+        typed or spoken."""
         self._stop_meters()
         self._detail_base = base
         try:
@@ -2892,17 +3006,18 @@ class RecorderView(Gtk.Box):
         except Exception:
             meta = {}
         self._detail = {}
-        # No page-level scroller: player + chapters stay fixed on top, the
-        # Transkript/Notizen views below get the full remaining height.
-        clamp = Adw.Clamp(maximum_size=880, tightening_threshold=720,
-                          margin_top=20, margin_bottom=16, margin_start=24, margin_end=24)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        clamp = Adw.Clamp(maximum_size=780, tightening_threshold=640,
+                          margin_top=18, margin_bottom=14, margin_start=24, margin_end=24)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         clamp.set_child(box)
 
         current_title = meta.get("title", base)
         from datetime import datetime as _dt
+        months = ("Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.",
+                  "Sep.", "Okt.", "Nov.", "Dez.")
         try:
-            created = _dt.fromisoformat(meta.get("created", "")).strftime("%d.%m.%Y %H:%M")
+            c = _dt.fromisoformat(meta.get("created", ""))
+            created = f"{c.day}. {months[c.month - 1]} {c.year}, {c:%H:%M}"
         except Exception:
             created = ""
         kind_names = {"meeting": "Meeting", "vorlesung": "Vorlesung",
@@ -2910,57 +3025,67 @@ class RecorderView(Gtk.Box):
         meta_line = " · ".join(p for p in [
             kind_names.get(str(meta.get("kind", "")), ""),
             created, fmt_duration(meta.get("duration_seconds", 0)),
-            REC_SOURCE_SHORT.get(meta.get("source", ""), meta.get("source", "")),
         ] if p)
         audio_path = RECORDINGS_DIR / f"{base}.opus"
-        try:
-            meta_line += f" · {fmt_size(audio_path.stat().st_size)}"
-        except OSError:
-            meta_line += " · Audio entfernt"
 
-        # header: back · title over meta caption · rename · menu. (Q&A lives
-        # in the KI hub now — one AI entry point instead of three.)
+        # header: back · title + meta line (with who spoke) · menu
         head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        back = Gtk.Button(icon_name="go-previous-symbolic", valign=Gtk.Align.CENTER)
+        back = Gtk.Button(icon_name="go-previous-symbolic", valign=Gtk.Align.START)
         back.add_css_class("flat")
         back.add_css_class("circular")
+        back.set_margin_top(4)
         back.set_tooltip_text("Zurück")
         back.connect("clicked", lambda *_: self.nav.pop())
         head.append(back)
         title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True,
-                            spacing=2)
-        title_lbl = Gtk.Label(label=current_title, xalign=0,
+                            spacing=4)
+        title_lbl = Gtk.Label(label=current_title, xalign=0, wrap=True,
+                              wrap_mode=Pango.WrapMode.WORD_CHAR, lines=2,
                               ellipsize=Pango.EllipsizeMode.END)
-        title_lbl.add_css_class("page-title")
+        title_lbl.add_css_class("detail-title")
         title_box.append(title_lbl)
+        meta_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         meta_lbl = Gtk.Label(label=meta_line, xalign=0,
                              ellipsize=Pango.EllipsizeMode.END)
-        meta_lbl.add_css_class("caption")
         meta_lbl.add_css_class("dimmed")
-        title_box.append(meta_lbl)
-        head.append(title_box)
-        self._detail["title_lbl"] = title_lbl
-        rename = Gtk.Button(icon_name="document-edit-symbolic", valign=Gtk.Align.CENTER)
-        rename.add_css_class("flat")
-        rename.add_css_class("circular")
-        rename.set_tooltip_text("Titel bearbeiten")
-        rename.connect("clicked", lambda *_: self._rename(base))
-        head.append(rename)
-        head.append(self._detail_menu_button(base))
-        box.append(head)
-
-        # speaker chips (who talks, incl. talk time; filled by _load_speakers)
+        meta_row.append(meta_lbl)
+        # who spoke: small avatars + names; click = rename/assign voices
+        people_btn = Gtk.MenuButton(valign=Gtk.Align.CENTER, visible=False)
+        people_btn.add_css_class("flat")
+        people_btn.add_css_class("people-btn")
+        people_btn.set_tooltip_text("Sprecher benennen — Stimmen werden künftig erkannt")
+        people_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        people_btn.set_child(people_box)
         if hasattr(Adw, "WrapBox"):
             spk_bar = Adw.WrapBox(child_spacing=6, line_spacing=6)
         else:
             spk_bar = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE,
                                   column_spacing=6, row_spacing=6)
-        spk_bar.set_margin_start(42)  # align with the title text
-        spk_bar.set_visible(False)
+        spk_pop_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8,
+                              margin_top=10, margin_bottom=10,
+                              margin_start=10, margin_end=10)
+        spk_cap = Gtk.Label(label="Wer spricht — klicken zum Benennen", xalign=0)
+        spk_cap.add_css_class("caption")
+        spk_cap.add_css_class("dimmed")
+        spk_pop_box.append(spk_cap)
+        spk_pop_box.append(spk_bar)
+        spk_pop = Gtk.Popover()
+        spk_pop.set_child(spk_pop_box)
+        people_btn.set_popover(spk_pop)
+        meta_row.append(people_btn)
+        title_box.append(meta_row)
+        head.append(title_box)
+        self._detail["title_lbl"] = title_lbl
         self._detail["spk_bar"] = spk_bar
-        box.append(spk_bar)
+        self._detail["people_btn"] = people_btn
+        self._detail["people_box"] = people_box
+        menu_btn = self._detail_menu_button(base)
+        menu_btn.set_valign(Gtk.Align.START)
+        menu_btn.set_margin_top(4)
+        head.append(menu_btn)
+        box.append(head)
 
-        # progress (transcription / summary)
+        # progress (transcription / AI work)
         prog_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self._detail["progress_box"] = prog_box
         prog_lbl = Gtk.Label(label="", xalign=0)
@@ -2972,33 +3097,13 @@ class RecorderView(Gtk.Box):
         prog_box.append(bar)
         box.append(prog_box)
 
-        # ── Transkript | Notizen as full-height views (no stacked mini boxes)
+        # two views only: Überblick | Transkript
         content_stack = Adw.ViewStack(vexpand=True)
         if hasattr(content_stack, "set_enable_transitions"):
-            content_stack.set_enable_transitions(True)  # crossfade Transkript↔Notizen
+            content_stack.set_enable_transitions(True)
         self._detail["content_stack"] = content_stack
 
-        # one calm tool line: search/copy · Transkript|Notizen · KI hub
         center = Gtk.CenterBox()
-        tools_l = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-        search_toggle = Gtk.ToggleButton(icon_name="system-search-symbolic",
-                                         valign=Gtk.Align.CENTER)
-        search_toggle.add_css_class("flat")
-        search_toggle.set_tooltip_text("Im Transkript suchen")
-        tools_l.append(search_toggle)
-        tr_copy = Gtk.Button(icon_name="edit-copy-symbolic", valign=Gtk.Align.CENTER)
-        tr_copy.add_css_class("flat")
-        tr_copy.set_tooltip_text("Transkript kopieren")
-        tr_copy.connect("clicked", lambda *_: self._copy(self._transcript_text()))
-        tools_l.append(tr_copy)
-        tr_edit = Gtk.ToggleButton(icon_name="document-edit-symbolic",
-                                   valign=Gtk.Align.CENTER)
-        tr_edit.add_css_class("flat")
-        tr_edit.set_tooltip_text("Transkript als Text bearbeiten")
-        tr_edit.connect("toggled", lambda b: self._set_transcript_edit(base, b.get_active()))
-        tools_l.append(tr_edit)
-        self._detail["edit_toggle"] = tr_edit
-        center.set_start_widget(tools_l)
         if hasattr(Adw, "InlineViewSwitcher"):
             switcher = Adw.InlineViewSwitcher(stack=content_stack,
                                               halign=Gtk.Align.CENTER)
@@ -3007,18 +3112,31 @@ class RecorderView(Gtk.Box):
                                         policy=Adw.ViewSwitcherPolicy.WIDE,
                                         halign=Gtk.Align.CENTER)
         center.set_center_widget(switcher)
-        ai_btn = Gtk.Button(valign=Gtk.Align.CENTER)
-        ai_btn.set_child(Adw.ButtonContent(icon_name="starred-symbolic", label="KI"))
-        ai_btn.add_css_class("flat")
-        ai_btn.set_tooltip_text("KI: Fragen stellen, Protokoll, Notizen, Aufgaben …")
-        ai_btn.connect("clicked", lambda *_: self._open_ai_tools(base))
-        center.set_end_widget(ai_btn)
-        self._detail["ki_btn"] = ai_btn
+        # transcript tools appear only on the transcript
+        tools_r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        search_toggle = Gtk.ToggleButton(icon_name="system-search-symbolic",
+                                         valign=Gtk.Align.CENTER)
+        search_toggle.add_css_class("flat")
+        search_toggle.set_tooltip_text("Im Transkript suchen")
+        tools_r.append(search_toggle)
+        tr_copy = Gtk.Button(icon_name="edit-copy-symbolic", valign=Gtk.Align.CENTER)
+        tr_copy.add_css_class("flat")
+        tr_copy.set_tooltip_text("Transkript kopieren")
+        tr_copy.connect("clicked", lambda *_: self._copy(self._transcript_text()))
+        tools_r.append(tr_copy)
+        tr_edit = Gtk.ToggleButton(icon_name="document-edit-symbolic",
+                                   valign=Gtk.Align.CENTER)
+        tr_edit.add_css_class("flat")
+        tr_edit.set_tooltip_text("Transkript als Text bearbeiten")
+        tr_edit.connect("toggled", lambda b: self._set_transcript_edit(base, b.get_active()))
+        tools_r.append(tr_edit)
+        center.set_end_widget(tools_r)
+        self._detail["edit_toggle"] = tr_edit
         self._detail["search_toggle"] = search_toggle
         self._detail["copy_btn"] = tr_copy
+        self._detail["tr_tools"] = tools_r
         box.append(center)
 
-        # search entry slides in on demand instead of sitting there always
         search_rev = Gtk.Revealer(
             transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN)
         self._tr_search = Gtk.SearchEntry(placeholder_text="Im Transkript suchen …")
@@ -3033,10 +3151,30 @@ class RecorderView(Gtk.Box):
                 self._tr_search.grab_focus()
             else:
                 self._tr_search.set_text("")
-                self._tr_do_search(reset=True)  # clear the highlights
+                self._tr_do_search(reset=True)
         search_toggle.connect("toggled", toggle_search)
 
+        def on_page(*_a):
+            on_tr = content_stack.get_visible_child_name() == "transkript"
+            tools_r.set_opacity(1.0 if on_tr else 0.0)
+            tools_r.set_can_target(on_tr)
+            if not on_tr and search_toggle.get_active():
+                search_toggle.set_active(False)
+        content_stack.connect("notify::visible-child-name", on_page)
+
         box.append(content_stack)
+
+        # — Überblick: what the AI made of it
+        ov_scroll = Gtk.ScrolledWindow(vexpand=True)
+        ov_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        ov = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=30,
+                     margin_top=10, margin_bottom=28)
+        for key in ("ov_summary", "tasks_box", "ov_docs", "ov_chapters"):
+            section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            self._detail[key] = section
+            ov.append(section)
+        ov_scroll.set_child(ov)
+        content_stack.add_titled(ov_scroll, "ueberblick", "Überblick")
 
         # — Transkript view: full-height document editor
         tr_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -3080,46 +3218,15 @@ class RecorderView(Gtk.Box):
         self._detail["tr_empty"] = tr_empty
         tr_page.append(tr_empty)
         content_stack.add_titled(tr_page, "transkript", "Transkript")
-        # Aufgaben: what *I* have to do, by priority (AI, see recorder tasks).
-        tasks_scroll = Gtk.ScrolledWindow(vexpand=True)
-        tasks_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18,
-                            margin_top=16, margin_bottom=24)
-        tasks_scroll.set_child(tasks_box)
-        self._detail["tasks_box"] = tasks_box
-        content_stack.add_titled(tasks_scroll, "aufgaben", "Aufgaben")
-
-        # — Notizen: one own tab per summary, created dynamically by
-        # _load_notes ("Transkript | Protokoll | Action-Items | …").
         self._detail["note_pages"] = []
+
+        # — KI: conversation drawer + the composer (always at hand)
+        box.append(self._build_ai_bar(base))
 
         # slim bottom player bar (podcast style): Kapitel · −10 s · Player · +10 s
         if audio_path.exists():
             pbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
             pbar.add_css_class("player-bar")
-            chapters_btn = Gtk.MenuButton(icon_name="view-list-symbolic",
-                                          valign=Gtk.Align.CENTER)
-            chapters_btn.add_css_class("flat")
-            chapters_btn.set_tooltip_text("Kapitel")
-            chapters_btn.set_visible(False)
-            chap_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
-            chap_list.add_css_class("navigation-sidebar")
-            chap_scroll = Gtk.ScrolledWindow(propagate_natural_height=True,
-                                             propagate_natural_width=True,
-                                             max_content_height=380)
-            chap_scroll.set_child(chap_list)
-            chap_pop = Gtk.Popover()
-            chap_pop.set_child(chap_scroll)
-            chapters_btn.set_popover(chap_pop)
-
-            def on_chapter(_lst, row):
-                seconds = getattr(row, "_seconds", None)
-                if seconds is not None:
-                    self._seek_to(seconds)
-                chap_pop.popdown()
-            chap_list.connect("row-activated", on_chapter)
-            self._detail["chapters_btn"] = chapters_btn
-            self._detail["chapters_list"] = chap_list
-            pbar.append(chapters_btn)
             if hasattr(Gtk, "MediaControls"):
                 # Native seekable player (play/pause, scrubbing, volume) with
                 # ±10 s jump buttons — for navigating hour-long lectures.
@@ -3159,6 +3266,7 @@ class RecorderView(Gtk.Box):
         page = Adw.NavigationPage(title=current_title, child=clamp)
         self._detail["page"] = page
         self.nav.push(page)
+        on_page()
         self._load_detail_content(base)
 
     @staticmethod
@@ -3171,6 +3279,7 @@ class RecorderView(Gtk.Box):
     def _detail_menu_button(self, base) -> Gtk.MenuButton:
         actions = Gio.SimpleActionGroup()
         for name, callback in (
+            ("rename", lambda: self._rename(base)),
             ("ask", lambda: self._open_qa(base)),
             ("chapters", lambda: self._make_chapters(base)),
             ("speakers", lambda: self._make_speakers(base)),
@@ -3186,6 +3295,9 @@ class RecorderView(Gtk.Box):
             action.connect("activate", lambda _a, _p, cb=callback: cb())
             actions.add_action(action)
         menu = Gio.Menu()
+        section = Gio.Menu()
+        section.append("Titel ändern", "detail.rename")
+        menu.append_section(None, section)
         section = Gio.Menu()
         section.append("Kapitel neu erkennen", "detail.chapters")
         section.append("Sprecher neu erkennen", "detail.speakers")
@@ -3471,47 +3583,66 @@ class RecorderView(Gtk.Box):
             scroller.get_vadjustment().set_value(max(0.0, y - 80))
 
     def _load_chapters(self, base) -> None:
-        """Fill the chapter popover at the player (jump list, like a podcast
-        chapter menu) — chapters no longer eat fixed screen space."""
-        btn = self._detail.get("chapters_btn")
-        lst = self._detail.get("chapters_list")
-        if btn is None or lst is None:
+        """Chapters as a quiet table of contents in the overview (click =
+        play from there)."""
+        box = self._detail.get("ov_chapters")
+        if box is None:
             return
-        child = lst.get_first_child()
-        while child is not None:
-            nxt = child.get_next_sibling()
-            lst.remove(child)
-            child = nxt
+        self._clear(box)
         try:
             chapters = json.loads(
                 (RECORDINGS_DIR / f"{base}.chapters.json").read_text(encoding="utf-8"))
         except Exception:
             chapters = []
-        usable = (isinstance(chapters, list) and chapters
-                  and self._media is not None)
-        btn.set_visible(bool(usable))
-        if not usable:
-            return
-        for chapter in chapters:
+        rows = []
+        for chapter in chapters if isinstance(chapters, list) else []:
             stamp = str(chapter.get("time", ""))
             title = str(chapter.get("title", "")).strip()
             seconds = self._ts_to_seconds(stamp)
-            if seconds is None or not title:
-                continue
-            row = Gtk.ListBoxRow()
-            row._seconds = seconds
-            line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10,
-                           margin_top=4, margin_bottom=4,
-                           margin_start=8, margin_end=8)
-            t_lbl = Gtk.Label(label=stamp, xalign=0)
-            t_lbl.add_css_class("numeric")
-            t_lbl.add_css_class("dimmed")
-            line.append(t_lbl)
-            line.append(Gtk.Label(label=title, xalign=0,
-                                  ellipsize=Pango.EllipsizeMode.END))
-            row.set_child(line)
-            row.set_tooltip_text("Im Audio dorthin springen")
+            if seconds is not None and title:
+                rows.append((stamp.strip("[]"), title, seconds))
+        box.set_visible(bool(rows))
+        if not rows:
+            return
+        box.append(self._ov_heading("Kapitel"))
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        for stamp, title, seconds in rows:
+            row = Adw.ActionRow(title=GLib.markup_escape_text(title), activatable=True)
+            t = Gtk.Label(label=stamp, valign=Gtk.Align.CENTER, width_chars=6, xalign=0)
+            t.add_css_class("numeric")
+            t.add_css_class("dimmed")
+            row.add_prefix(t)
+            row.set_tooltip_text("Ab hier abspielen")
+            row.connect("activated", lambda _r, sec=seconds: self._play_from(sec))
             lst.append(row)
+        box.append(lst)
+
+    def _play_from(self, seconds: float) -> None:
+        if self._media is None:
+            return
+        self._seek_to(seconds)
+        if not self._media.get_playing():
+            self._media.play()
+
+    @staticmethod
+    def _clear(box) -> None:
+        child = box.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            box.remove(child)
+            child = nxt
+
+    @staticmethod
+    def _ov_heading(text: str, end: Gtk.Widget | None = None) -> Gtk.Widget:
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        lbl = Gtk.Label(label=text, xalign=0, hexpand=True)
+        lbl.add_css_class("ov-title")
+        row.append(lbl)
+        if end is not None:
+            end.set_valign(Gtk.Align.CENTER)
+            row.append(end)
+        return row
 
     def _make_chapters(self, base) -> None:
         if not (RECORDINGS_DIR / f"{base}.txt").exists():
@@ -3613,6 +3744,25 @@ class RecorderView(Gtk.Box):
             talk[label] = talk.get(label, 0.0) + max(
                 0.0, float(seg.get("end", 0)) - float(seg.get("start", 0)))
         bar.set_visible(bool(talk))
+        people_btn = self._detail.get("people_btn")
+        people_box = self._detail.get("people_box")
+        if people_btn is not None and people_box is not None:
+            self._clear(people_box)
+            people_btn.set_visible(bool(talk))
+            order = sorted(talk.items(), key=lambda kv: -kv[1])
+            colors = getattr(self, "_chat_colors", {}) or speaker_color_classes(
+                [n for n, _s in order])
+            for name, _secs in order[:4]:
+                av = Gtk.Label(label=speaker_initials(name), valign=Gtk.Align.CENTER)
+                av.add_css_class("mini-avatar")
+                av.add_css_class(colors.get(name, "spk-c1"))
+                people_box.append(av)
+            names = ", ".join(n for n, _s in order[:3])
+            if len(order) > 3:
+                names += f" +{len(order) - 3}"
+            lbl = Gtk.Label(label=names, valign=Gtk.Align.CENTER)
+            lbl.add_css_class("dimmed")
+            people_box.append(lbl)
         if not talk:
             return
         for label, secs in sorted(talk.items(), key=lambda kv: -kv[1]):
@@ -3875,124 +4025,376 @@ class RecorderView(Gtk.Box):
 
     # ── detail: Q&A (Frag die Aufnahme) — dezenter On-Demand-Dialog ──────────
 
-    def _open_qa(self, base) -> None:
-        if not (RECORDINGS_DIR / f"{base}.txt").exists():
-            self._toast("Erst transkribieren — dann kannst du Fragen stellen.")
+    AI_SUGGESTIONS = (
+        ("Was muss ich tun?", "Was muss ich nach diesem Gespräch konkret tun? "
+         "Nenne die Punkte kurz, jeweils mit Frist und von wem, falls genannt."),
+        ("E-Mail mit Ergebnissen", "Entwirf eine kurze, freundliche E-Mail an die "
+         "Beteiligten mit den Ergebnissen und den nächsten Schritten."),
+        ("Offene Fragen", "Welche Fragen sind offen geblieben oder müssen noch "
+         "geklärt werden?"),
+        ("Protokoll", None),
+    )
+
+    def _build_ai_bar(self, base) -> Gtk.Widget:
+        """The AI is the main tool of a recording: one composer at the bottom
+        (type or speak), answers slide up above it as a short conversation
+        that is kept with the recording."""
+        wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+
+        drawer = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_UP,
+                              reveal_child=False)
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        panel.add_css_class("ai-panel")
+        phead = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        ptitle = Gtk.Label(label="✦  KI", xalign=0, hexpand=True)
+        ptitle.add_css_class("ai-eyebrow")
+        phead.append(ptitle)
+        clear = Gtk.Button(icon_name="user-trash-symbolic")
+        clear.add_css_class("flat")
+        clear.add_css_class("circular")
+        clear.set_tooltip_text("Gespräch löschen")
+        clear.connect("clicked", lambda *_: self._clear_ai_chat(base))
+        phead.append(clear)
+        hide = Gtk.Button(icon_name="go-down-symbolic")
+        hide.add_css_class("flat")
+        hide.add_css_class("circular")
+        hide.set_tooltip_text("Einklappen")
+        hide.connect("clicked", lambda *_: self._show_ai_drawer(False))
+        phead.append(hide)
+        panel.append(phead)
+        scroller = Gtk.ScrolledWindow(propagate_natural_height=True,
+                                      max_content_height=340)
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        thread = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18,
+                         margin_bottom=4)
+        scroller.set_child(thread)
+        panel.append(scroller)
+        drawer.set_child(panel)
+        wrap.append(drawer)
+
+        comp = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        comp.add_css_class("ai-composer")
+        spark = Gtk.Label(label="✦", valign=Gtk.Align.CENTER)
+        spark.add_css_class("ai-spark")
+        comp.append(spark)
+        entry = Gtk.Text(hexpand=True, valign=Gtk.Align.CENTER)
+        entry.set_placeholder_text("Frag die Aufnahme oder gib der KI einen Auftrag …")
+        entry.connect("activate", lambda *_: self._ask_question(base))
+        comp.append(entry)
+        history = Gtk.Button(icon_name="go-up-symbolic", valign=Gtk.Align.CENTER,
+                             visible=False)
+        history.add_css_class("flat")
+        history.add_css_class("circular")
+        history.set_tooltip_text("Bisheriges Gespräch anzeigen")
+        history.connect("clicked", lambda *_: self._show_ai_drawer(
+            not drawer.get_reveal_child()))
+        comp.append(history)
+        mic = Gtk.Button(icon_name="audio-input-microphone-symbolic",
+                         valign=Gtk.Align.CENTER)
+        mic.add_css_class("flat")
+        mic.add_css_class("circular")
+        mic.set_tooltip_text("Frage oder Auftrag einsprechen")
+        mic.connect("clicked", lambda *_: self._ai_dictate(base))
+        comp.append(mic)
+        send = Gtk.Button(icon_name="go-up-symbolic", valign=Gtk.Align.CENTER)
+        send.add_css_class("circular")
+        send.add_css_class("ai-send")
+        send.set_tooltip_text("Senden")
+        send.connect("clicked", lambda *_: self._ask_question(base))
+        comp.append(send)
+        wrap.append(comp)
+
+        chips = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6,
+                        halign=Gtk.Align.CENTER)
+        for label, prompt in self.AI_SUGGESTIONS:
+            chip = Gtk.Button(label=label)
+            chip.add_css_class("ai-chip")
+            if prompt is None:
+                focus = next(f for l, _i, _d, f in self.FOCUS_PRESETS if l == "Protokoll")
+                chip.set_tooltip_text("Als Dokument erstellen")
+                chip.connect("clicked", lambda *_a, f=focus: self._summarize(base, f, "Protokoll"))
+            else:
+                chip.connect("clicked", lambda *_a, q=prompt, l=label:
+                             self._ask_question(base, q, title=l))
+            chips.append(chip)
+        more = Gtk.Button(label="Mehr …")
+        more.add_css_class("ai-chip")
+        more.set_tooltip_text("Lernnotizen, eigene Vorlagen, eigene Aufträge")
+        more.connect("clicked", lambda *_: self._open_ai_tools(base))
+        chips.append(more)
+        wrap.append(chips)
+
+        self._detail.update({
+            "qa_entry": entry, "qa_answers": thread, "qa_send": send,
+            "ai_drawer": drawer, "ai_scroller": scroller, "ai_history": history,
+            "ai_mic": mic, "ai_chips": chips, "ai_composer": comp,
+        })
+        for item in self._read_ai_chat(base):
+            q, a = str(item.get("q", "")), str(item.get("a", ""))
+            if q and a:
+                _item, a_lbl, a_col = self._ai_item(q, item.get("title", ""))
+                thread.append(_item)
+                self._ai_fill(base, a_col, a_lbl, q, a, item.get("title", ""))
+        history.set_visible(thread.get_first_child() is not None)
+        return wrap
+
+    def _show_ai_drawer(self, show: bool) -> None:
+        drawer = self._detail.get("ai_drawer")
+        if drawer is None:
             return
-        dlg = self._detail.get("qa_dialog")
-        if dlg is None:
-            dlg = Adw.Dialog(title="Frag die Aufnahme",
-                             content_width=560, content_height=520)
-            toolbar = Adw.ToolbarView()
-            toolbar.add_top_bar(Adw.HeaderBar())
-            outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
-                            margin_top=6, margin_bottom=12,
-                            margin_start=14, margin_end=14)
+        drawer.set_reveal_child(show)
 
-            scroller = Gtk.ScrolledWindow(vexpand=True)
-            qa_answers = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-            self._detail["qa_answers"] = qa_answers
-            hint = Gtk.Label(
-                label="Stell eine inhaltliche Frage zur Aufnahme —\n"
-                      "die KI antwortet nur aus dem Transkript.",
-                justify=Gtk.Justification.CENTER, vexpand=True,
-                valign=Gtk.Align.CENTER)
-            hint.add_css_class("dimmed")
-            self._detail["qa_hint"] = hint
-            qa_answers.append(hint)
-            scroller.set_child(qa_answers)
-            outer.append(scroller)
+        def settle() -> bool:
+            # Some compositors/renderers never tick the slide animation; then
+            # just show (or hide) it without one.
+            if drawer.get_reveal_child() != drawer.get_child_revealed():
+                kind = drawer.get_transition_type()
+                drawer.set_transition_type(Gtk.RevealerTransitionType.NONE)
+                want = drawer.get_reveal_child()
+                drawer.set_reveal_child(not want)
+                drawer.set_reveal_child(want)
+                drawer.set_transition_type(kind)
+                if want:
+                    GLib.idle_add(self._ai_scroll_end)
+            return False
+        GLib.timeout_add(600, settle)
+        hist = self._detail.get("ai_history")
+        if hist is not None:
+            hist.set_icon_name("go-down-symbolic" if show else "go-up-symbolic")
+        if show:
+            GLib.timeout_add(260, self._ai_scroll_end)
 
-            qa_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            qa_entry = Gtk.Entry(hexpand=True)
-            qa_entry.set_placeholder_text("Was wurde zu … gesagt?")
-            qa_entry.connect("activate", lambda *_: self._ask_question(base))
-            self._detail["qa_entry"] = qa_entry
-            qa_row.append(qa_entry)
-            qa_send = Gtk.Button(label="Fragen")
-            qa_send.add_css_class("suggested-action")
-            qa_send.connect("clicked", lambda *_: self._ask_question(base))
-            self._detail["qa_send"] = qa_send
-            qa_row.append(qa_send)
-            outer.append(qa_row)
+    def _ai_scroll_end(self) -> bool:
+        sc = self._detail.get("ai_scroller")
+        if sc is not None:
+            adj = sc.get_vadjustment()
+            adj.set_value(adj.get_upper())
+        return False
 
-            toolbar.set_content(outer)
-            dlg.set_child(toolbar)
-            self._detail["qa_dialog"] = dlg
-        dlg.present(self.get_root())
-        self._detail["qa_entry"].grab_focus()
+    def _ai_item(self, question: str, title: str = ""):
+        item = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        q = Gtk.Label(label=title or question, xalign=0, wrap=True, selectable=True,
+                      halign=Gtk.Align.END, max_width_chars=60)
+        q.add_css_class("q-bubble")
+        if title:
+            q.set_tooltip_text(question)
+        item.append(q)
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        av = Gtk.Label(label="✦", valign=Gtk.Align.START)
+        av.add_css_class("ai-avatar")
+        row.append(av)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, hexpand=True)
+        a_lbl = Gtk.Label(label="Liest das Transkript …", xalign=0, wrap=True,
+                          wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True)
+        a_lbl.add_css_class("dimmed")
+        a_lbl.add_css_class("ai-text")
+        col.append(a_lbl)
+        row.append(col)
+        item.append(row)
+        return item, a_lbl, col
 
-    def _ask_question(self, base) -> None:
+    def _ai_fill(self, base, col, a_lbl, question: str, answer: str,
+                 title: str = "", error: bool = False) -> None:
+        a_lbl.remove_css_class("dimmed")
+        if error:
+            a_lbl.set_text(answer)
+            a_lbl.add_css_class("error")
+            return
+        a_lbl.set_text(self._md_light(answer))
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        stamps: list[str] = []
+        for match in self._TS_RE.finditer(answer):
+            if match.group(0) not in stamps:
+                stamps.append(match.group(0))
+        for stamp in stamps[:5]:
+            seconds = self._ts_to_seconds(stamp)
+            if seconds is None or self._media is None:
+                continue
+            jump = Gtk.Button(label=f"▶ {stamp.strip('[]')}")
+            jump.add_css_class("ai-chip")
+            jump.set_tooltip_text("Im Audio dorthin springen")
+            jump.connect("clicked", lambda _b, sec=seconds: self._play_from(sec))
+            actions.append(jump)
+        copy = Gtk.Button(icon_name="edit-copy-symbolic")
+        copy.add_css_class("flat")
+        copy.add_css_class("circular")
+        copy.set_tooltip_text("Antwort kopieren")
+        copy.connect("clicked", lambda *_: self._copy(answer))
+        actions.append(copy)
+        save = Gtk.Button(icon_name="document-save-symbolic")
+        save.add_css_class("flat")
+        save.add_css_class("circular")
+        save.set_tooltip_text("Als Dokument speichern")
+        save.connect("clicked", lambda b: self._save_answer_as_doc(
+            base, question, answer, title, b))
+        actions.append(save)
+        col.append(actions)
+
+    def _ask_question(self, base, text: str | None = None, title: str = "") -> None:
         entry = self._detail.get("qa_entry")
         if entry is None or self._qa_busy:
             return
-        question = entry.get_text().strip()
+        question = (text if text is not None else entry.get_text()).strip()
         if not question:
             return
+        if not (RECORDINGS_DIR / f"{base}.txt").exists():
+            self._toast("Erst transkribieren, dann kann die KI damit arbeiten.")
+            return
         self._qa_busy = True
-        entry.set_text("")
-        hint = self._detail.get("qa_hint")
-        if hint is not None and hint.get_parent() is not None:
-            self._detail["qa_answers"].remove(hint)
+        if text is None:
+            entry.set_text("")
         send = self._detail.get("qa_send")
         if send is not None:
             send.set_sensitive(False)
-
-        q_lbl = Gtk.Label(label=question, xalign=0, wrap=True, selectable=True)
-        q_lbl.add_css_class("heading")
-        a_lbl = Gtk.Label(label="Die KI liest das Transkript …", xalign=0,
-                          wrap=True, selectable=True)
-        a_lbl.add_css_class("dimmed")
-        item = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        item.append(q_lbl)
-        item.append(a_lbl)
+        item, a_lbl, a_col = self._ai_item(question, title)
         self._detail["qa_answers"].append(item)
+        hist = self._detail.get("ai_history")
+        if hist is not None:
+            hist.set_visible(True)
+        self._show_ai_drawer(True)
 
         def done(r: dict) -> bool:
             self._qa_busy = False
-            if send is not None:
-                try:
-                    send.set_sensitive(True)
-                except Exception:
-                    pass
             try:
+                if send is not None:
+                    send.set_sensitive(True)
                 if "error" in r:
-                    a_lbl.set_text(f"Fehler: {r['error']}")
-                    a_lbl.remove_css_class("dimmed")
-                    a_lbl.add_css_class("error")
+                    self._ai_fill(base, a_col, a_lbl, question,
+                                  f"Das hat nicht geklappt: {r['error']}", error=True)
                 else:
                     answer = str(r.get("answer", "")).strip() or "(keine Antwort)"
-                    a_lbl.set_text(answer)
-                    a_lbl.remove_css_class("dimmed")
-                    # Cited [mm:ss] marks become jump buttons into the audio.
-                    stamps: list[str] = []
-                    for match in self._TS_RE.finditer(answer):
-                        if match.group(0) not in stamps:
-                            stamps.append(match.group(0))
-                    if stamps and self._media is not None:
-                        chips = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL,
-                                        spacing=6)
-                        for stamp in stamps[:6]:
-                            seconds = self._ts_to_seconds(stamp)
-                            if seconds is None:
-                                continue
-                            jump = Gtk.Button(label=f"▶ {stamp.strip('[]')}")
-                            jump.add_css_class("flat")
-                            jump.add_css_class("chip")
-                            jump.add_css_class("chip-accent")
-                            jump.set_tooltip_text("Im Audio dorthin springen")
-                            jump.connect("clicked",
-                                         lambda _b, s=seconds: self._seek_to(s))
-                            chips.append(jump)
-                        item.append(chips)
+                    self._ai_fill(base, a_col, a_lbl, question, answer, title)
+                    self._append_ai_chat(base, question, answer, title)
+                    GLib.timeout_add(120, self._ai_scroll_end)
             except Exception:
-                pass  # Detail-Seite wurde inzwischen geschlossen
+                pass  # detail page was closed meanwhile
             return False
 
         def work():
             r = recorder_call("ask", base, "--question", question, timeout=600)
             GLib.idle_add(done, r)
         threading.Thread(target=work, daemon=True).start()
+
+    # conversation is kept per recording in <base>.chat.json
+    def _read_ai_chat(self, base) -> list:
+        try:
+            data = json.loads((RECORDINGS_DIR / f"{base}.chat.json").read_text(encoding="utf-8"))
+            return data if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    def _append_ai_chat(self, base, question: str, answer: str, title: str = "") -> None:
+        data = self._read_ai_chat(base)
+        data.append({"q": question, "a": answer, "title": title,
+                     "at": datetime.now().isoformat(timespec="seconds")})
+        try:
+            atomic_write(RECORDINGS_DIR / f"{base}.chat.json",
+                         json.dumps(data[-50:], ensure_ascii=False, indent=2))
+        except Exception:
+            pass
+
+    def _clear_ai_chat(self, base) -> None:
+        (RECORDINGS_DIR / f"{base}.chat.json").unlink(missing_ok=True)
+        thread = self._detail.get("qa_answers")
+        if thread is not None:
+            self._clear(thread)
+        self._show_ai_drawer(False)
+        hist = self._detail.get("ai_history")
+        if hist is not None:
+            hist.set_visible(False)
+
+    def _save_answer_as_doc(self, base, question: str, answer: str, title: str,
+                            btn=None) -> None:
+        path = RECORDINGS_DIR / f"{base}.notes.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+        except Exception:
+            self._toast("Dokumente-Datei nicht lesbar, nichts gespeichert")
+            return
+        if not isinstance(data, list):
+            data = []
+        label = title or " ".join(question.rstrip("?.!").split()[:4])
+        data.append({"label": label[:30], "focus": question,
+                     "created": datetime.now().isoformat(timespec="seconds"),
+                     "text": answer})
+        atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False))
+        if btn is not None:
+            btn.set_icon_name("object-select-symbolic")
+            btn.set_sensitive(False)
+        self._toast(f"Als Dokument „{label[:30]}“ gespeichert ✓")
+        self._load_notes(base)
+
+    def _ai_dictate(self, base) -> None:
+        """Mic in the AI bar: speak the question/order, it is sent right away."""
+        mic = self._detail.get("ai_mic")
+        proc = getattr(self, "_ai_rec", None)
+        if proc is None:
+            handle = tempfile.NamedTemporaryFile(prefix="whisper-ki-", suffix=".wav",
+                                                 delete=False)
+            handle.close()
+            self._ai_wav = handle.name
+            device = str(load_config().get("record_device", "default"))
+            try:
+                self._ai_rec = subprocess.Popen(
+                    ["arecord", "-q", "-D", device, "-f", "S16_LE", "-r", "16000",
+                     "-c", "1", "-t", "wav", self._ai_wav], preexec_fn=_die_with_parent)
+            except Exception as exc:
+                self._toast(f"Mikrofon nicht verfügbar: {exc}")
+                return
+            if mic is not None:
+                mic.set_icon_name("media-playback-stop-symbolic")
+                mic.add_css_class("record-live")
+                mic.set_tooltip_text("Fertig gesprochen")
+            entry = self._detail.get("qa_entry")
+            if entry is not None:
+                entry.set_placeholder_text("Hört zu … (nochmal tippen zum Senden)")
+            return
+        try:
+            proc.send_signal(signal.SIGINT)
+            proc.wait(timeout=3)
+        except Exception:
+            pass
+        self._ai_rec = None
+        wav = self._ai_wav
+        if mic is not None:
+            mic.set_icon_name("audio-input-microphone-symbolic")
+            mic.remove_css_class("record-live")
+            mic.set_tooltip_text("Frage oder Auftrag einsprechen")
+        entry = self._detail.get("qa_entry")
+        if entry is not None:
+            entry.set_placeholder_text("Wird verstanden …")
+
+        def work():
+            try:
+                r = ipc_call({"cmd": "transcribe", "wav": wav})
+            except Exception as exc:
+                r = {"error": str(exc)}
+            finally:
+                try:
+                    os.unlink(wav)
+                except OSError:
+                    pass
+            GLib.idle_add(after, r)
+
+        def after(r):
+            e = self._detail.get("qa_entry")
+            if e is not None:
+                e.set_placeholder_text("Frag die Aufnahme oder gib der KI einen Auftrag …")
+            if "error" in r:
+                self._toast(f"Nicht verstanden: {r['error']}")
+                return False
+            text = str(r.get("text", "")).strip()
+            if text and self._detail_base == base:
+                self._ask_question(base, text)
+            return False
+        threading.Thread(target=work, daemon=True).start()
+
+    def _open_qa(self, base) -> None:
+        """Old entry point (menu): focus the AI bar."""
+        entry = self._detail.get("qa_entry")
+        if entry is not None:
+            entry.grab_focus()
+        self._show_ai_drawer(bool(self._read_ai_chat(base)))
 
     # ── detail: subtitle export (SRT / VTT) ──────────────────────────────────
 
@@ -4096,6 +4498,13 @@ class RecorderView(Gtk.Box):
             self._toast(f"Export fehlgeschlagen: {exc}")
 
     def _on_popped(self, _nav, _page):
+        proc = getattr(self, "_ai_rec", None)
+        if proc is not None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            self._ai_rec = None
         qa_dialog = self._detail.get("qa_dialog")
         if qa_dialog is not None:
             try:
@@ -4178,41 +4587,167 @@ class RecorderView(Gtk.Box):
         return "Zusammenfassung"
 
     def _load_notes(self, base) -> None:
-        """One tab per note next to 'Transkript' (rebuilt on every change)."""
-        stack = self._detail.get("content_stack")
-        if stack is None:
+        """Overview: the 'Kurz gesagt' card (latest summary) and the list of
+        AI documents (Protokoll, Lernnotizen, saved answers …)."""
+        self._load_summary_card(base)
+        box = self._detail.get("ov_docs")
+        if box is None:
             return
-        remembered = stack.get_visible_child_name()
-        for name in self._detail.get("note_pages", []):
-            child = stack.get_child_by_name(name)
-            if child is not None:
-                stack.remove(child)
-        self._detail["note_pages"] = []
+        self._clear(box)
+        has_txt = (RECORDINGS_DIR / f"{base}.txt").exists()
+        box.set_visible(has_txt)
+        if not has_txt:
+            return
         notes = self._read_notes(base)
-        if not notes:
-            empty = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
-                            valign=Gtk.Align.CENTER, vexpand=True)
-            lbl = Gtk.Label(label="Noch keine Notizen.")
-            lbl.add_css_class("dimmed")
-            empty.append(lbl)
-            btn = Gtk.Button(halign=Gtk.Align.CENTER)
-            btn.set_child(Adw.ButtonContent(icon_name="starred-symbolic", label="KI-Tools"))
+        summary = self._summary_note(notes)
+        docs = [n for n in notes if n is not summary]
+        new_btn = Gtk.Button()
+        new_btn.set_child(Adw.ButtonContent(icon_name="list-add-symbolic",
+                                            label="Neues Dokument"))
+        new_btn.add_css_class("flat")
+        new_btn.set_tooltip_text("Protokoll, Lernnotizen, eigene Vorlage … von der KI erstellen")
+        new_btn.connect("clicked", lambda *_: self._open_ai_tools(base))
+        box.append(self._ov_heading("Dokumente", new_btn))
+        if not docs:
+            hint = Gtk.Label(
+                label="Lass dir ein Protokoll oder Lernnotizen schreiben, oder "
+                      "speichere eine Antwort der KI als Dokument.",
+                xalign=0, wrap=True)
+            hint.add_css_class("dimmed")
+            box.append(hint)
+            return
+        icons = {"Protokoll": "text-editor-symbolic",
+                 "Vorlesungsnotizen": "accessories-dictionary-symbolic",
+                 "Aufgaben": "checkbox-checked-symbolic",
+                 "Zusammenfassung": "view-paged-symbolic"}
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        for note in docs:
+            label = self._note_label(note)
+            row = Adw.ActionRow(title=GLib.markup_escape_text(label), activatable=True)
+            row.set_subtitle(GLib.markup_escape_text(self._note_snippet(note)))
+            row.set_subtitle_lines(1)
+            row.add_prefix(Gtk.Image(icon_name=icons.get(label, "starred-symbolic")))
+            row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+            row.connect("activated", lambda _r, n=note: self._open_note(base, n))
+            lst.append(row)
+        box.append(lst)
+
+    def _summary_note(self, notes: list):
+        for note in reversed(notes):
+            if self._note_label(note) == "Zusammenfassung":
+                return note
+        return None
+
+    @staticmethod
+    def _md_plain(text: str) -> list[str]:
+        """Markdown -> plain sentences/lines (no headings, bullets, bold)."""
+        out = []
+        for line in str(text).splitlines():
+            t = line.strip()
+            if not t or t.startswith("#") or set(t) <= set("-*_=| "):
+                continue
+            t = re.sub(r"^([-*+]|\d+[.)])\s+", "", t)
+            t = re.sub(r"[*_`]{1,3}", "", t)
+            out.append(t)
+        return out
+
+    @staticmethod
+    def _md_light(text: str) -> str:
+        """Readable chat text: drop Markdown emphasis/heading marks, keep
+        numbering, bullets become '•'."""
+        out = []
+        for line in str(text).splitlines():
+            t = line.rstrip()
+            t = re.sub(r"^\s*#{1,6}\s*", "", t)
+            t = re.sub(r"^(\s*)[-*+]\s+", r"\1• ", t)
+            t = re.sub(r"(\*\*|__|`)", "", t)
+            out.append(t)
+        return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
+    def _note_snippet(self, note) -> str:
+        lines = self._md_plain(note.get("text", ""))
+        return lines[0][:140] if lines else ""
+
+    def _load_summary_card(self, base) -> None:
+        box = self._detail.get("ov_summary")
+        if box is None:
+            return
+        self._clear(box)
+        has_txt = (RECORDINGS_DIR / f"{base}.txt").exists()
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        card.add_css_class("ai-card")
+        eyebrow = Gtk.Label(label="✦  KURZ GESAGT", xalign=0)
+        eyebrow.add_css_class("ai-eyebrow")
+        card.append(eyebrow)
+        busy = base in self._busy and self._busy_action.get(base) == "summarize"
+        note = self._summary_note(self._read_notes(base)) if has_txt else None
+        if not has_txt:
+            busy_tr = base in self._busy
+            lbl = Gtk.Label(
+                label="Wird gerade transkribiert, danach fasst die KI hier das Wichtigste zusammen."
+                if busy_tr else "Noch nicht transkribiert.",
+                xalign=0, wrap=True)
+            lbl.add_css_class("ai-text")
+            card.append(lbl)
+            if not busy_tr:
+                btn = Gtk.Button(label="Jetzt transkribieren", halign=Gtk.Align.START)
+                btn.add_css_class("pill")
+                btn.add_css_class("suggested-action")
+                btn.connect("clicked", lambda *_: self._transcribe(base))
+                card.append(btn)
+        elif busy:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            row.append(make_spinner())
+            lbl = Gtk.Label(label="Die KI liest das Transkript …", xalign=0)
+            lbl.add_css_class("ai-text")
+            row.append(lbl)
+            card.append(row)
+        elif note is None:
+            lbl = Gtk.Label(label="Lass dir in wenigen Sätzen sagen, worum es ging "
+                                  "und was dabei herauskam.", xalign=0, wrap=True)
+            lbl.add_css_class("ai-text")
+            card.append(lbl)
+            btn = Gtk.Button(label="Zusammenfassen", halign=Gtk.Align.START)
             btn.add_css_class("pill")
-            btn.connect("clicked", lambda *_: self._open_ai_tools(base))
-            empty.append(btn)
-            stack.add_titled(empty, "note-empty", "Notizen")
-            self._detail["note_pages"].append("note-empty")
-        seen: dict[str, int] = {}
-        for i, note in enumerate(notes):
-            title = self._note_label(note)
-            seen[title] = seen.get(title, 0) + 1
-            if seen[title] > 1:
-                title = f"{title} {seen[title]}"
-            name = f"note-{i}"
-            stack.add_titled(self._build_note_page(base, note), name, title)
-            self._detail["note_pages"].append(name)
-        if remembered and stack.get_child_by_name(remembered) is not None:
-            stack.set_visible_child_name(remembered)
+            btn.add_css_class("ai-action")
+            focus = next(f for l, _i, _d, f in self.FOCUS_PRESETS if l == "Zusammenfassung")
+            btn.connect("clicked", lambda *_: self._summarize(base, focus, "Zusammenfassung"))
+            card.append(btn)
+        else:
+            lines = self._md_plain(note.get("text", ""))
+            short, total = [], 0
+            for line in lines:
+                if total and total + len(line) > 420:
+                    break
+                short.append(line)
+                total += len(line)
+            lbl = Gtk.Label(label="\n".join(short), xalign=0, wrap=True,
+                            wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True)
+            lbl.add_css_class("ai-text")
+            card.append(lbl)
+            if len(short) < len(lines):
+                more = Gtk.Button(label="Ganze Zusammenfassung", halign=Gtk.Align.START)
+                more.add_css_class("flat")
+                more.add_css_class("ai-link")
+                more.connect("clicked", lambda *_: self._open_note(base, note))
+                card.append(more)
+        box.append(card)
+
+    def _open_note(self, base, note) -> None:
+        """A document opens as a sheet: read, edit (Markdown), copy, delete."""
+        dlg = Adw.Dialog(title=self._note_label(note), content_width=680,
+                         content_height=720)
+        toolbar = Adw.ToolbarView()
+        toolbar.add_top_bar(Adw.HeaderBar())
+        page = self._build_note_page(base, note)
+        page.set_margin_start(18)
+        page.set_margin_end(18)
+        page.set_margin_bottom(12)
+        toolbar.set_content(page)
+        dlg.set_child(toolbar)
+        dlg.connect("closed", lambda *_: self._detail_base == base and self._load_notes(base))
+        dlg.present(self.get_root())
 
     def _build_note_page(self, base, note) -> Gtk.Box:
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -4320,72 +4855,90 @@ class RecorderView(Gtk.Box):
                   ("niedrig", "Nice to have", "dimmed"))
 
     def _load_tasks(self, base) -> None:
+        """Overview: your open tasks, most important first. Shows five, the
+        rest (and what others took on) behind 'Alle anzeigen'."""
         box = self._detail.get("tasks_box")
         if box is None or self._detail_base != base:
             return
-        child = box.get_first_child()
-        while child is not None:
-            nxt = child.get_next_sibling()
-            box.remove(child)
-            child = nxt
-        path = RECORDINGS_DIR / f"{base}.tasks.json"
+        self._clear(box)
+        has_txt = (RECORDINGS_DIR / f"{base}.txt").exists()
+        box.set_visible(has_txt)
+        if not has_txt:
+            return
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads((RECORDINGS_DIR / f"{base}.tasks.json").read_text(encoding="utf-8"))
         except Exception:
             data = None
         busy = self._detail.get("tasks_busy", False)
-        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        title = Gtk.Label(label="Was du erledigen musst", xalign=0, hexpand=True)
-        title.add_css_class("title-4")
-        head.append(title)
-        if busy:
-            head.append(make_spinner())
-        btn = Gtk.Button(label="Neu erkennen" if data else "Aufgaben erkennen",
-                         sensitive=not busy)
-        if not data:
-            btn.add_css_class("suggested-action")
-        btn.add_css_class("pill")
-        btn.connect("clicked", lambda *_: self._run_tasks(base))
-        head.append(btn)
-        box.append(head)
-        if not (RECORDINGS_DIR / f"{base}.txt").exists():
-            hint = Gtk.Label(label="Erst transkribieren, dann findet die KI die Aufgaben.",
-                             xalign=0)
-            hint.add_css_class("dimmed")
-            box.append(hint)
-            btn.set_sensitive(False)
-            return
-        if not data:
-            hint = Gtk.Label(
-                label="Die KI liest das Transkript und listet, was du tun sollst, "
-                      "sortiert nach Wichtigkeit. Bei Meetings passiert das automatisch.",
-                xalign=0, wrap=True)
-            hint.add_css_class("dimmed")
-            box.append(hint)
-            return
-        tasks = data.get("tasks", [])
+        tasks = (data or {}).get("tasks", []) if isinstance(data, dict) else []
         mine = [x for x in tasks if x.get("mine", True)]
         others = [x for x in tasks if not x.get("mine", True)]
+        rank = {"hoch": 0, "mittel": 1, "niedrig": 2}
+        mine.sort(key=lambda x: (bool(x.get("done")), rank.get(x.get("priority"), 1)))
+        open_n = sum(1 for x in mine if not x.get("done"))
+
+        if busy:
+            end = make_spinner()
+        else:
+            end = Gtk.Button(icon_name="view-refresh-symbolic")
+            end.add_css_class("flat")
+            end.set_tooltip_text("Aufgaben neu erkennen")
+            end.connect("clicked", lambda *_: self._run_tasks(base))
+            end.set_visible(data is not None)
+        title = "Deine Aufgaben" + (f"  ·  {open_n} offen" if open_n else "")
+        box.append(self._ov_heading(title, end))
+        if data is None:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            hint = Gtk.Label(label="Die KI sucht heraus, was du erledigen sollst, "
+                                   "sortiert nach Wichtigkeit.", xalign=0, wrap=True,
+                             hexpand=True)
+            hint.add_css_class("dimmed")
+            row.append(hint)
+            btn = Gtk.Button(label="Aufgaben finden", valign=Gtk.Align.CENTER,
+                             sensitive=not busy)
+            btn.add_css_class("pill")
+            btn.add_css_class("ai-action")
+            btn.connect("clicked", lambda *_: self._run_tasks(base))
+            row.append(btn)
+            box.append(row)
+            return
         if not mine:
-            none = Gtk.Label(label="Keine Aufgaben für dich gefunden.", xalign=0)
+            none = Gtk.Label(label="Nichts für dich zu tun. 🎉", xalign=0)
             none.add_css_class("dimmed")
             box.append(none)
-        for prio, label, tone in self.PRIORITIES:
-            items = [x for x in mine if x.get("priority") == prio]
-            if not items:
-                continue
-            open_n = sum(1 for x in items if not x.get("done"))
-            group = Adw.PreferencesGroup(title=label,
-                                         description=f"{open_n} offen" if open_n else "alles erledigt")
-            for task in items:
-                group.add(self._task_row(base, data, task, tone))
-            box.append(group)
-        if others:
-            group = Adw.PreferencesGroup(title="Aufgaben anderer",
-                                         description="Zur Info: was andere übernommen haben")
+        show_all = self._detail.get("tasks_all", False)
+        visible = mine if show_all else mine[:5]
+        if visible:
+            lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+            lst.add_css_class("boxed-list")
+            tones = {"hoch": "prio-high", "mittel": "prio-mid", "niedrig": "prio-low"}
+            for task in visible:
+                lst.append(self._task_row(base, data, task,
+                                          tones.get(task.get("priority"), "prio-mid")))
+            box.append(lst)
+        hidden = len(mine) - len(visible) + (len(others) if not show_all else 0)
+        if show_all and others:
+            cap = Gtk.Label(label="Das machen andere", xalign=0)
+            cap.add_css_class("dimmed")
+            cap.add_css_class("caption-heading")
+            cap.set_margin_top(6)
+            box.append(cap)
+            lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+            lst.add_css_class("boxed-list")
             for task in others:
-                group.add(self._task_row(base, data, task, "dimmed"))
-            box.append(group)
+                lst.append(self._task_row(base, data, task, "prio-none"))
+            box.append(lst)
+        if hidden > 0 or show_all and (len(mine) > 5 or others):
+            toggle = Gtk.Button(label="Weniger anzeigen" if show_all else f"Alle anzeigen ({hidden} mehr)",
+                                halign=Gtk.Align.START)
+            toggle.add_css_class("flat")
+            toggle.add_css_class("ai-link")
+
+            def flip(*_a):
+                self._detail["tasks_all"] = not show_all
+                self._load_tasks(base)
+            toggle.connect("clicked", flip)
+            box.append(toggle)
 
     def _task_row(self, base, data, task, tone) -> Gtk.Widget:
         row = Adw.ActionRow(title=GLib.markup_escape_text(str(task.get("task", ""))))
@@ -4404,9 +4957,12 @@ class RecorderView(Gtk.Box):
         check.connect("toggled", lambda c: self._toggle_task(base, data, task, c.get_active()))
         row.add_prefix(check)
         row.set_activatable_widget(check)
-        dot = Gtk.Label(label="●", valign=Gtk.Align.CENTER)
-        dot.add_css_class(tone)
-        row.add_suffix(dot)
+        if tone != "prio-none":
+            dot = Gtk.Label(label="●", valign=Gtk.Align.CENTER)
+            dot.add_css_class(tone)
+            dot.set_tooltip_text({"prio-high": "Sehr wichtig", "prio-mid": "Wichtig",
+                                  "prio-low": "Nice to have"}.get(tone, ""))
+            row.add_suffix(dot)
         if task.get("done"):
             row.add_css_class("dimmed")
         return row
@@ -4504,10 +5060,14 @@ class RecorderView(Gtk.Box):
         self._load_notes(base)
         self._load_tasks(base)
         # search/copy/KI only make sense once a transcript exists
-        for key in ("search_toggle", "copy_btn", "ki_btn", "edit_toggle"):
+        for key in ("search_toggle", "copy_btn", "edit_toggle", "ai_composer", "ai_chips"):
             widget = self._detail.get(key)
             if widget is not None:
                 widget.set_sensitive(has_txt)
+        stack = self._detail.get("content_stack")
+        if stack is not None and not self._detail.get("page_chosen"):
+            self._detail["page_chosen"] = True
+            stack.set_visible_child_name("ueberblick")
         self._update_detail_progress(base)
 
     def _update_detail_progress(self, base):

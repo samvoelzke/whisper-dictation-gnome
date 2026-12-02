@@ -1839,9 +1839,11 @@ def cmd_ask(args: argparse.Namespace) -> int:
     cfg = load_config()
 
     system = (
-        "Du beantwortest Fragen zu einer Audio-Transkription praezise und NUR "
-        "anhand des gegebenen Texts. Steht die Antwort nicht im Text, sage das "
-        "ehrlich. Antworte in der Sprache der Frage, kompakt und konkret. "
+        "Du beantwortest Fragen zu einer Audio-Transkription oder erledigst "
+        "Auftraege dazu (z. B. eine E-Mail entwerfen, eine Liste erstellen), "
+        "praezise und NUR anhand des gegebenen Texts. Erfinde nichts dazu; steht "
+        "etwas nicht im Text, sage das ehrlich. Antworte in der Sprache der "
+        "Frage, kompakt und konkret. "
         "Nenne, wo passend, die [mm:ss]-Zeitmarke(n) aus dem Transkript, an "
         "denen die Stelle vorkommt."
     ) + _speaker_hint(transcript)
@@ -1950,7 +1952,7 @@ def cmd_delete(args: argparse.Namespace) -> int:
     base = args.base
     for suffix in (".opus", ".meta.json", ".txt", ".progress.json",
                    ".summary.md", ".notes.json", ".chapters.json", ".speakers.json",
-                   ".tasks.json", SEGMENTS_SUFFIX):
+                   ".tasks.json", ".chat.json", SEGMENTS_SUFFIX):
         (RECORDINGS_DIR / f"{base}{suffix}").unlink(missing_ok=True)
     print(json.dumps({"base": base, "status": "deleted"}))
     return 0
