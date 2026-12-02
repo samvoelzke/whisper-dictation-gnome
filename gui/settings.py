@@ -3006,8 +3006,10 @@ class RecorderView(Gtk.Box):
         except Exception:
             meta = {}
         self._detail = {}
-        clamp = Adw.Clamp(maximum_size=780, tightening_threshold=640,
-                          margin_top=18, margin_bottom=14, margin_start=24, margin_end=24)
+        # Wide windows get the full width: the overview splits into two
+        # columns (summary + tasks | documents + chapters) below.
+        clamp = Adw.Clamp(maximum_size=1440, tightening_threshold=1100,
+                          margin_top=18, margin_bottom=14, margin_start=32, margin_end=32)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         clamp.set_child(box)
 
@@ -3167,13 +3169,30 @@ class RecorderView(Gtk.Box):
         # — Überblick: what the AI made of it
         ov_scroll = Gtk.ScrolledWindow(vexpand=True)
         ov_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        ov = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=30,
+        ov = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=36,
                      margin_top=10, margin_bottom=28)
-        for key in ("ov_summary", "tasks_box", "ov_docs", "ov_chapters"):
+        ov_main = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=30, hexpand=True)
+        ov_side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=30)
+        ov_side.set_size_request(380, -1)
+        ov.append(ov_main)
+        ov.append(ov_side)
+        for key, col in (("ov_summary", ov_main), ("tasks_box", ov_main),
+                         ("ov_docs", ov_side), ("ov_chapters", ov_side)):
             section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
             self._detail[key] = section
-            ov.append(section)
-        ov_scroll.set_child(ov)
+            col.append(section)
+        self._detail["ov_side"] = ov_side
+        if hasattr(Adw, "BreakpointBin"):
+            ov_bin = Adw.BreakpointBin(width_request=300, height_request=200)
+            ov_bin.set_child(ov)
+            bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 980sp"))
+            bp.add_setter(ov, "orientation", Gtk.Orientation.VERTICAL)
+            bp.add_setter(ov, "spacing", 30)
+            ov_bin.add_breakpoint(bp)
+            ov_scroll.set_child(ov_bin)
+        else:
+            ov.set_orientation(Gtk.Orientation.VERTICAL)
+            ov_scroll.set_child(ov)
         content_stack.add_titled(ov_scroll, "ueberblick", "Überblick")
 
         # — Transkript view: full-height document editor
@@ -3200,7 +3219,9 @@ class RecorderView(Gtk.Box):
         chat_scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         chat_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         chat_box.add_css_class("tr-chat")
-        chat_scroller.set_child(chat_box)
+        chat_clamp = Adw.Clamp(maximum_size=1040, tightening_threshold=900)
+        chat_clamp.set_child(chat_box)
+        chat_scroller.set_child(chat_clamp)
         self._detail["chat_scroller"] = chat_scroller
         self._detail["chat_box"] = chat_box
         tr_page.append(chat_scroller)
