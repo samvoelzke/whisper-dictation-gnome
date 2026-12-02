@@ -3132,6 +3132,10 @@ class RecorderView(Gtk.Box):
         content_stack = Adw.ViewStack(vexpand=True)
         if hasattr(content_stack, "set_enable_transitions"):
             content_stack.set_enable_transitions(True)
+        # don't measure the hidden page (a long transcript) on every layout
+        for prop in ("hhomogeneous", "vhomogeneous"):
+            if content_stack.find_property(prop) is not None:
+                content_stack.set_property(prop, False)
         self._detail["content_stack"] = content_stack
 
         center = Gtk.CenterBox()
@@ -3187,6 +3191,9 @@ class RecorderView(Gtk.Box):
 
         def on_page(*_a):
             on_tr = content_stack.get_visible_child_name() == "transkript"
+            pending = self._detail.get("chat_pending")
+            if on_tr and pending is not None:
+                pending()
             tools_r.set_opacity(1.0 if on_tr else 0.0)
             tools_r.set_can_target(on_tr)
             if not on_tr and search_toggle.get_active():
@@ -3379,9 +3386,9 @@ class RecorderView(Gtk.Box):
 
         page = Adw.NavigationPage(title=current_title, child=clamp)
         self._detail["page"] = page
-        self.nav.push(page)
         on_page()
         self._load_detail_content(base)
+        self.nav.push(page)
 
     @staticmethod
     def _row_wrap(widget):
@@ -3594,7 +3601,7 @@ class RecorderView(Gtk.Box):
             else:
                 groups.append([name, [(stamp, body)]])
 
-        for name, items in groups:
+        def build(name, items):
             turn = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
             turn.add_css_class("tr-turn")
             if has_speakers:
@@ -3634,6 +3641,32 @@ class RecorderView(Gtk.Box):
                     self._chat_turns.append((secs, turn))
             turn.append(col)
             box.append(turn)
+
+        # Built only when the transcript is actually looked at, and in one
+        # go: growing a visible box row by row re-measures every wrapped
+        # label each frame, which made opening a recording stutter.
+        gen = object()
+        self._chat_gen = gen
+
+        def fill() -> bool:
+            if getattr(self, "_chat_gen", None) is not gen or \
+                    self._detail.get("chat_box") is not box:
+                return False
+            self._detail["chat_pending"] = None
+            scroller = self._detail.get("chat_scroller")
+            vis = scroller.get_visible() if scroller is not None else True
+            if scroller is not None:
+                scroller.set_visible(False)  # one layout pass, not hundreds
+            for name, items in groups:
+                build(name, items)
+            if scroller is not None:
+                scroller.set_visible(vis)
+            return False
+        stack = self._detail.get("content_stack")
+        if stack is not None and stack.get_visible_child_name() != "transkript":
+            self._detail["chat_pending"] = fill
+        else:
+            fill()
 
         media = self._media
         if media is not None and not getattr(self, "_chat_media_hooked", None) is media:
@@ -5185,13 +5218,16 @@ class RecorderView(Gtk.Box):
             txt = txt_path.read_text(encoding="utf-8")
         except Exception:
             txt = ""
-        self._detail["tr_view"].get_buffer().set_text(txt)
         editing = bool(self._detail.get("editing"))
+        # the raw editor is only filled while editing (it is never shown
+        # otherwise, and tagging a long transcript is not free)
+        self._detail["tr_view"].get_buffer().set_text(txt if editing else "")
         self._detail["tr_scroller"].set_visible(has_txt and editing)
         self._detail["chat_scroller"].set_visible(has_txt and not editing)
         self._detail["tr_empty"].set_visible(not has_txt and not busy)
 
-        self._decorate_transcript()
+        if editing:
+            self._decorate_transcript()
         self._render_chat(base, txt if has_txt else "")
         self._load_chapters(base)
         self._load_speakers(base)
@@ -5463,6 +5499,146 @@ class RecorderView(Gtk.Box):
 # daemon startup — the dialog shows a restart banner instead of restarting
 # silently mid-session.
 RESTART_KEYS = ("double_tap_key", "llm_toggle_key", "command_key")
+
+
+def collect_tasks() -> list[dict]:
+    """All tasks of all recordings: [{base, title, created, data, task}]."""
+    out = []
+    for meta_path in RECORDINGS_DIR.glob("*.meta.json"):
+        base = meta_path.name[:-len(".meta.json")]
+        tpath = RECORDINGS_DIR / f"{base}.tasks.json"
+        if not tpath.exists():
+            continue
+        try:
+            data = json.loads(tpath.read_text(encoding="utf-8"))
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        for task in (data.get("tasks", []) if isinstance(data, dict) else []):
+            if isinstance(task, dict) and str(task.get("task", "")).strip():
+                out.append({"base": base, "title": str(meta.get("title", base)),
+                            "created": str(meta.get("created", "")),
+                            "data": data, "task": task})
+    return out
+
+
+def open_task_count() -> int:
+    return sum(1 for t in collect_tasks()
+               if t["task"].get("mine", True) and not t["task"].get("done"))
+
+
+class TasksView(Gtk.Box):
+    """Everything you have to do, across all recordings, most important
+    first. Tick it off here or jump into the recording it came from."""
+
+    PRIOS = (("hoch", "Sehr wichtig", "prio-high"),
+             ("mittel", "Wichtig", "prio-mid"),
+             ("niedrig", "Nice to have", "prio-low"))
+
+    def __init__(self, open_cb, changed_cb) -> None:
+        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        self._open_cb = open_cb
+        self._changed_cb = changed_cb
+        scroller = Gtk.ScrolledWindow(vexpand=True)
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        clamp = Adw.Clamp(maximum_size=1100, tightening_threshold=820,
+                          margin_top=24, margin_bottom=32, margin_start=32, margin_end=32)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self._show_done = Gtk.ToggleButton(label="Erledigte zeigen")
+        self._show_done.add_css_class("flat")
+        self._show_done.connect("toggled", lambda *_: self.refresh())
+        head, self._sub = page_header("Aufgaben", "", self._show_done)
+        outer.append(head)
+        self._body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=28,
+                             margin_top=8)
+        outer.append(self._body)
+        clamp.set_child(outer)
+        scroller.set_child(clamp)
+        self.append(scroller)
+
+    def refresh(self) -> None:
+        child = self._body.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self._body.remove(child)
+            child = nxt
+        items = [t for t in collect_tasks() if t["task"].get("mine", True)]
+        items.sort(key=lambda t: t["created"], reverse=True)  # newest first
+        open_items = [t for t in items if not t["task"].get("done")]
+        done_items = [t for t in items if t["task"].get("done")]
+        n_rec = len({t["base"] for t in open_items})
+        self._sub.set_label(
+            f"{len(open_items)} offen · aus {n_rec} Aufnahme{'n' if n_rec != 1 else ''}"
+            if open_items else "Alles erledigt")
+        if not items:
+            empty = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8,
+                            margin_top=60)
+            t = Gtk.Label(label="Noch keine Aufgaben")
+            t.add_css_class("title-3")
+            empty.append(t)
+            h = Gtk.Label(label="Aufgaben entstehen automatisch aus Meetings. In jeder "
+                                "Aufnahme findest du sie auch über Überblick → Aufgaben finden.",
+                          wrap=True, justify=Gtk.Justification.CENTER)
+            h.add_css_class("dimmed")
+            empty.append(h)
+            self._body.append(empty)
+            return
+        for prio, label, tone in self.PRIOS:
+            group = [t for t in open_items if (t["task"].get("priority") or "mittel") == prio]
+            if group:
+                self._body.append(self._section(label, tone, group))
+        if self._show_done.get_active() and done_items:
+            self._body.append(self._section("Erledigt", "prio-none", done_items))
+
+    def _section(self, label: str, tone: str, items: list) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        if tone != "prio-none":
+            dot = Gtk.Label(label="●")
+            dot.add_css_class(tone)
+            head.append(dot)
+        title = Gtk.Label(label=f"{label}  ·  {len(items)}", xalign=0)
+        title.add_css_class("ov-title")
+        head.append(title)
+        box.append(head)
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        for item in items:
+            lst.append(self._row(item))
+        box.append(lst)
+        return box
+
+    def _row(self, item: dict) -> Gtk.Widget:
+        task = item["task"]
+        row = Adw.ActionRow(title=GLib.markup_escape_text(str(task.get("task", ""))))
+        bits = [item["title"]]
+        if task.get("from"):
+            bits.append(f"von {task['from']}")
+        if task.get("due"):
+            bits.append(str(task["due"]))
+        row.set_subtitle(GLib.markup_escape_text(" · ".join(bits)))
+        check = Gtk.CheckButton(active=bool(task.get("done")), valign=Gtk.Align.CENTER)
+        check.connect("toggled", lambda c: self._toggle(item, c.get_active()))
+        row.add_prefix(check)
+        row.set_activatable_widget(check)
+        go = Gtk.Button(icon_name="go-next-symbolic", valign=Gtk.Align.CENTER)
+        go.add_css_class("flat")
+        go.add_css_class("circular")
+        go.set_tooltip_text("Aufnahme öffnen")
+        go.connect("clicked", lambda *_: self._open_cb(item["base"]))
+        row.add_suffix(go)
+        if task.get("done"):
+            row.add_css_class("dimmed")
+        return row
+
+    def _toggle(self, item: dict, done: bool) -> None:
+        item["task"]["done"] = bool(done)
+        try:
+            atomic_write(RECORDINGS_DIR / f"{item['base']}.tasks.json",
+                         json.dumps(item["data"], ensure_ascii=False, indent=2))
+        except Exception:
+            pass
+        GLib.timeout_add(250, lambda: (self.refresh(), self._changed_cb(), False)[2])
 
 
 class PrefsDialog(Adw.PreferencesDialog):
@@ -6583,7 +6759,8 @@ class SettingsWindow(Adw.ApplicationWindow):
             ("rediarize-all", lambda *_: self.recorder.rediarize_all()),
             ("view1", lambda *_: self._show_view("werkbank")),
             ("view2", lambda *_: self._show_view("rekorder")),
-            ("view3", lambda *_: self._show_view("verlauf")),
+            ("view3", lambda *_: self._show_view("aufgaben")),
+            ("view4", lambda *_: self._show_view("verlauf")),
         ):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", handler)
@@ -6600,6 +6777,12 @@ class SettingsWindow(Adw.ApplicationWindow):
             self.recorder, "rekorder", "Aufnahmen", "media-record-symbolic")
         self.recorder.timer_label.connect(
             "notify::visible", lambda *_: self._sync_side_record())
+
+        # ── Aufgaben (über alle Aufnahmen) ───────────────────────────────────
+        self.tasks_view = TasksView(open_cb=self._open_recording,
+                                    changed_cb=self._update_tasks_count)
+        self.stack.add_titled_with_icon(
+            self.tasks_view, "aufgaben", "Aufgaben", "checkbox-checked-symbolic")
 
         # ── Verlauf ──────────────────────────────────────────────────────────
         self._history_rows = []
@@ -6619,6 +6802,7 @@ class SettingsWindow(Adw.ApplicationWindow):
 
     VIEWS = (("werkbank", "Diktieren", "audio-input-microphone-symbolic"),
              ("rekorder", "Aufnahmen", "media-record-symbolic"),
+             ("aufgaben", "Aufgaben", "checkbox-checked-symbolic"),
              ("verlauf", "Verlauf", "document-open-recent-symbolic"))
 
     def _side_row(self, icon: str, label: str, count: str = "", depth: int = 0,
@@ -6649,10 +6833,15 @@ class SettingsWindow(Adw.ApplicationWindow):
             self._nav.remove(child)
             child = nxt
         total = len(self._folder_items)
+        n_tasks = open_task_count()
         for name, label, icon in self.VIEWS:
             count = str(total) if name == "rekorder" and total else ""
+            if name == "aufgaben" and n_tasks:
+                count = str(n_tasks)
             row = self._side_row(icon, label, count)
             row._target = ("view", name)
+            if name == "aufgaben":
+                self._tasks_row = row
             self._nav.append(row)
 
         head = Gtk.ListBoxRow(selectable=False, activatable=False)
@@ -6725,6 +6914,26 @@ class SettingsWindow(Adw.ApplicationWindow):
         except Exception:
             pass
         self._rebuild_sidebar()
+
+    def _update_tasks_count(self) -> None:
+        """Refresh only the open-task number next to 'Aufgaben'."""
+        row = getattr(self, "_tasks_row", None)
+        if row is None:
+            return
+        box = row.get_child()
+        last = box.get_last_child() if box is not None else None
+        n = open_task_count()
+        if isinstance(last, Gtk.Label) and "numeric" in last.get_css_classes():
+            last.set_label(str(n) if n else "")
+        elif n and box is not None:
+            c = Gtk.Label(label=str(n))
+            c.add_css_class("dimmed")
+            c.add_css_class("numeric")
+            box.append(c)
+
+    def _open_recording(self, base: str) -> None:
+        self._show_view("rekorder")
+        GLib.idle_add(lambda: (self.recorder._open_detail(base), False)[1])
 
     def _on_folders(self, folders: list, items: list) -> None:
         self._folders = list(folders)
@@ -6919,6 +7128,9 @@ class SettingsWindow(Adw.ApplicationWindow):
             self._select_target(("view", name))
         if name == "verlauf":
             self._refresh_history()
+        if name == "aufgaben":
+            self.tasks_view.refresh()
+        self._update_tasks_count()
         if name == "rekorder":
             self.recorder.on_shown()
         else:
@@ -7258,6 +7470,7 @@ class WhisperDictationApp(Adw.Application):
             "win.view1": ["<primary>1"],
             "win.view2": ["<primary>2"],
             "win.view3": ["<primary>3"],
+            "win.view4": ["<primary>4"],
         }.items():
             self.set_accels_for_action(action, accels)
 
