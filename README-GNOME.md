@@ -136,10 +136,34 @@ in der Werkbank, `Strg+1–3` Ansichten, `Strg+Q` beenden.
   farbig ins Transkript. Komplett lokal via
   [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (CAM++-Embeddings,
   kein PyTorch).
+  - **Wie es funktioniert:** sherpa-onnx liefert nur die Segmentierung (wo
+    gesprochen wird, wo die Stimme wechselt). Jedes Segment ab 1 s bekommt
+    einen Stimm-Fingerabdruck, die Segmente werden neu gruppiert
+    (Average-Linkage-Clustering). Die Trennschwelle wird **pro Aufnahme**
+    gewählt, denn in einem halligen Raum klingen alle Stimmen ähnlicher als
+    in einem sauberen Call. Mini-Gruppen (Husten, Störgeräusch, eine Sekunde
+    Übersprechen) werden dem ähnlichsten echten Sprecher zugeschlagen,
+    statt als „Sprecher 57“ aufzutauchen.
+  - **Transkript satzweise:** Neue Transkriptionen speichern die
+    Whisper-Segmente mit Zeitstempeln (`*.segments.jsonl`). Damit wird jeder
+    Satz dem richtigen Sprecher zugeordnet, und Absätze werden bei einem
+    Sprecherwechsel getrennt. Ältere oder von Hand bearbeitete Transkripte
+    behalten ihren Text, und jeder Absatz bekommt den Sprecher, der darin am
+    meisten redet.
+  - **Anzahl vorgeben:** „Sprecher neu erkennen“ fragt optional, wie viele
+    Personen sprechen (0 = automatisch). Hilft, wenn zwei ähnliche Stimmen
+    zusammengelegt wurden. CLI: `recorder.py diarize BASE --speakers 3`.
+  - **„Das bin ich“** auf einem Sprecher-Chip speichert diese Aufnahme-Stimme
+    zusätzlich als eigene Referenz. Handy- oder Raumaufnahmen klingen anders
+    als Laptop-Diktate, so wirst du künftig auch dort erkannt.
 - **Stimm-Register**: Benenne einen Sprecher einmal per Klick auf seinen
   Chip („Sprecher 2“ → „Anna“) — die Stimme wird gemerkt und in **allen
-  künftigen Aufnahmen automatisch erkannt**. Verwalten unter Einstellungen →
-  KI → „Bekannte Stimmen“.
+  künftigen Aufnahmen automatisch erkannt**. Ältere Aufnahmen, in denen
+  dieselbe Stimme noch „Sprecher N“ heißt, bekommen den Namen sofort mit.
+  Jede Benennung speichert eine weitere Referenz der Person, so wird sie mit
+  der Zeit auch in anderen Räumen und über andere Mikrofone erkannt. Namen
+  werden nur bei klarer Übereinstimmung vergeben (lieber „Sprecher 2“ als ein
+  falscher Name). Verwalten unter Einstellungen → KI → „Bekannte Stimmen“.
 
 ## Dateien
 

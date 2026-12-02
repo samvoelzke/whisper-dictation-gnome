@@ -28,7 +28,10 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:  # annotations only; numpy itself is imported lazily
+    import numpy as np
 
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 
@@ -42,6 +45,7 @@ from common import CACHE_DIR, RECORDINGS_DIR, load_config, ollama_chat
 
 STATE_FILE = CACHE_DIR / "recorder-state.json"
 CHUNK_SECONDS = 300  # 5-minute transcription chunks
+SEGMENTS_SUFFIX = ".segments.jsonl"  # raw Whisper segments (absolute times)
 SAMPLE_RATE = 16000  # Whisper expects 16 kHz mono
 
 
@@ -426,6 +430,10 @@ class _Backend:
         self.kind = ""
         self.ov_pipe = None
         self.fw_model = None
+        # Word timings of the last transcribe_segments() call, one list per
+        # segment ([(start, end, word), ...]) or None when the backend has
+        # none. Lets diarization split a segment that spans two speakers.
+        self.last_words: list | None = None
         self._load()
 
     def _load(self) -> None:
@@ -477,6 +485,7 @@ class _Backend:
             # ("Thank you for watching.") — only bias when the language
             # is set explicitly.
             prompt, hotwords = None, None
+        self.last_words = None
         if self.kind == "openvino":
             kwargs: dict[str, Any] = {"task": "transcribe"}
             if language:
@@ -502,7 +511,12 @@ class _Backend:
             beam_size=int(self.cfg.get("beam_size", 5)),
             condition_on_previous_text=False,
             vad_filter=bool(self.cfg.get("vad_filter", True)),
+            word_timestamps=True,
         )
+        segments = list(segments)
+        self.last_words = [
+            [(float(w.start), float(w.end), str(w.word)) for w in (s.words or [])]
+            for s in segments]
         return [(float(s.start), float(s.end), str(s.text)) for s in segments]
 
 
@@ -761,8 +775,10 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
     have_dur = duration > 0.5
     window = min(15.0, chunk / 3.0)
     start_pos = float(prog.get("seconds_done", 0.0)) if not args.restart else 0.0
+    seg_path = RECORDINGS_DIR / f"{base}{SEGMENTS_SUFFIX}"
     if args.restart:
         txt_path.unlink(missing_ok=True)
+        seg_path.unlink(missing_ok=True)
     if have_dur and start_pos >= duration - 0.5 and txt_path.exists():
         print(json.dumps({"base": base, "status": "already_done", "chars": len(txt_path.read_text())}))
         return 0
@@ -784,7 +800,10 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
     pos = start_pos
     segs = 0
     mode = "a" if start_pos > 0 else "w"
-    with open(txt_path, mode, encoding="utf-8") as fh:
+    if mode == "w":
+        seg_path.unlink(missing_ok=True)
+    with open(txt_path, mode, encoding="utf-8") as fh, \
+            open(seg_path, "a", encoding="utf-8") as seg_fh:
         while True:
             if have_dur and pos >= duration - 0.5:
                 break
@@ -798,8 +817,21 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
             audio_np = _decode_chunk(audio, pos, length)
             if audio_np.size < SAMPLE_RATE // 2:  # < 0.5s -> end of file
                 break
-            paragraphs = _segments_to_paragraphs(
-                backend.transcribe_segments(audio_np), offset=pos)
+            raw_segments = backend.transcribe_segments(audio_np)
+            # Raw Whisper segments with absolute times: speaker diarization
+            # later labels the transcript per sentence instead of per
+            # paragraph (paragraphs often span several speakers).
+            words = backend.last_words or [None] * len(raw_segments)
+            for (s_start, s_end, s_text), s_words in zip(raw_segments, words):
+                if not s_text.strip():
+                    continue
+                row: list = [round(pos + s_start, 2), round(pos + s_end, 2), s_text.strip()]
+                if s_words:
+                    row.append([[round(pos + ws, 2), round(pos + we, 2), w]
+                                for ws, we, w in s_words])
+                seg_fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+            seg_fh.flush()
+            paragraphs = _segments_to_paragraphs(raw_segments, offset=pos)
             if paragraphs:
                 fh.write("".join(
                     f"[{_fmt_ts(start)}] {text}\n\n" for start, text in paragraphs))
@@ -988,24 +1020,141 @@ def cmd_chapters(args: argparse.Namespace) -> int:
     return 0
 
 
-def _speaker_at(labels: list, t: float) -> str:
-    """Speaker label whose [start,end] interval contains time t (else '')."""
-    for start, end, label in labels:
-        if start <= t <= end:
-            return label
-    # nearest by start if no exact containment (paragraph starts land in gaps)
-    best, best_d = "", 1e9
-    for start, end, label in labels:
-        d = abs(start - t)
-        if d < best_d:
+_PARA_RE = re.compile(r"^(\[\d+:\d{2}(?::\d{2})?\])\s*(?:[^:\n]{1,20}:\s*)?(.*)$", re.DOTALL)
+
+
+def _overlap_label(turns: list, start: float, end: float, max_gap: float = 2.0) -> str:
+    """Speaker with the most overlap in [start, end]; else the nearest turn
+    within max_gap seconds; else ''."""
+    talk: dict[str, float] = {}
+    for t_start, t_end, label in turns:
+        ov = min(end, t_end) - max(start, t_start)
+        if ov > 0:
+            talk[label] = talk.get(label, 0.0) + ov
+    if talk:
+        return max(talk, key=talk.get)
+    best, best_d = "", max_gap
+    for t_start, t_end, label in turns:
+        d = max(0.0, t_start - end, start - t_end)
+        if d <= best_d:
             best, best_d = label, d
-    return best if best_d < 8.0 else ""
+    return best
+
+
+def _label_segments(segments: list, turns: list) -> list:
+    """[(start, end, text[, words])] -> [(start, end, text, label)].
+
+    With word timings a segment that spans a speaker change is split there;
+    without, the whole segment goes to the speaker who talks most in it.
+    Pieces without any nearby speech turn inherit the previous label.
+    """
+    out, prev = [], ""
+    for seg in segments:
+        start, end, text = float(seg[0]), float(seg[1]), seg[2]
+        words = seg[3] if len(seg) > 3 and seg[3] else None
+        if not words:
+            label = _overlap_label(turns, start, end) or prev
+            out.append((start, end, text, label))
+            prev = label
+            continue
+        run: list = []
+        run_label = None
+        for ws, we, w in words:
+            label = _overlap_label(turns, float(ws), float(we), max_gap=1.0) or run_label or prev
+            if run and label != run_label:
+                out.append((run[0][0], run[-1][1], "".join(x[2] for x in run).strip(), run_label))
+                run = []
+            run.append((float(ws), float(we), str(w)))
+            run_label = label
+        if run:
+            out.append((run[0][0], run[-1][1], "".join(x[2] for x in run).strip(), run_label))
+        prev = run_label or prev
+    return out
+
+
+def _speaker_paragraphs(labeled: list, max_span: float = 45.0, gap: float = 2.0) -> list:
+    """Group labelled segments into paragraphs; a new paragraph starts on a
+    speaker change, a pause > gap or after ~max_span seconds."""
+    paras: list[list] = []
+    prev_end = 0.0
+    for start, end, text, label in labeled:
+        text = str(text).strip()
+        if not text:
+            continue
+        if (not paras or label != paras[-1][1] or start - prev_end > gap
+                or end - paras[-1][0] > max_span):
+            paras.append([start, label, [text]])
+        else:
+            paras[-1][2].append(text)
+        prev_end = end
+    return [(s, label, " ".join(parts)) for s, label, parts in paras]
+
+
+def _plain_words(text: str) -> list[str]:
+    """Transcript words without [mm:ss] markers and speaker prefixes."""
+    words: list[str] = []
+    for para in text.split("\n\n"):
+        p = para.strip()
+        m = _PARA_RE.match(p)
+        words.extend((m.group(2) if m else p).split())
+    return words
+
+
+def _load_asr_segments(base: str) -> list:
+    path = RECORDINGS_DIR / f"{base}{SEGMENTS_SUFFIX}"
+    out = []
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                row = json.loads(line)
+                words = row[3] if len(row) > 3 else None
+                out.append((float(row[0]), float(row[1]), str(row[2]), words))
+    except Exception:  # noqa: BLE001 — missing/garbled sidecar = fallback
+        return []
+    return sorted(out, key=lambda x: x[0])
+
+
+def _relabel_transcript(text: str, turns: list, segments: list) -> str:
+    """Rewrite a transcript with speaker prefixes.
+
+    With Whisper segments (new recordings) and an unedited transcript, every
+    sentence is labelled and paragraphs are re-split at speaker changes.
+    Otherwise (older recordings, or the user edited the text) each paragraph
+    keeps its text and gets the speaker who talks most inside it.
+    """
+    if segments and _plain_words(text) == " ".join(s[2] for s in segments).split():
+        paras = _speaker_paragraphs(_label_segments(segments, turns))
+        return "\n\n".join(
+            f"[{_fmt_ts(start)}] {label + ': ' if label else ''}{body}".rstrip()
+            for start, label, body in paras) + "\n"
+
+    parsed = []  # (secs or None, stamp, body, raw)
+    for para in text.split("\n\n"):
+        p = para.strip()
+        if not p:
+            continue
+        m = _PARA_RE.match(p)
+        if m:
+            parsed.append((_stamp_to_secs(m.group(1)), m.group(1), m.group(2), p))
+        else:
+            parsed.append((None, "", "", p))
+    starts = [s for s, *_ in parsed if s is not None and s >= 0]
+    last_end = max((e for _s, e, _l in turns), default=0.0)
+    out = []
+    for secs, stamp, body, raw in parsed:
+        if secs is None or secs < 0:
+            out.append(raw)
+            continue
+        later = [s for s in starts if s > secs]
+        end = min(later) if later else max(secs + 45.0, last_end)
+        who = _overlap_label(turns, secs, end)
+        out.append(f"{stamp} {who + ': ' if who else ''}{body}".rstrip())
+    return "\n\n".join(out) + "\n"
 
 
 def cmd_diarize(args: argparse.Namespace) -> int:
     """Detect speakers, label the enrolled user as 'Ich', store speakers.json
-    and rewrite the transcript with 'Sprecher:' prefixes per paragraph."""
-    import numpy as np
+    and rewrite the transcript with 'Sprecher:' prefixes."""
     base = args.base
     audio_path = RECORDINGS_DIR / f"{base}.opus"
     txt_path = RECORDINGS_DIR / f"{base}.txt"
@@ -1025,7 +1174,9 @@ def cmd_diarize(args: argparse.Namespace) -> int:
     if samples.size < 16000:
         print(json.dumps({"error": "audio_too_short", "base": base}))
         return 1
-    labels, voices = speaker.diarize_and_label(samples, 16000)
+    num = int(getattr(args, "speakers", 0) or 0)
+    labels, voices = speaker.diarize_and_label(
+        samples, 16000, num_speakers=num if num > 0 else None)
     if not labels:
         print(json.dumps({"error": "no_speakers", "base": base}))
         return 1
@@ -1039,29 +1190,10 @@ def cmd_diarize(args: argparse.Namespace) -> int:
         "model": speaker.model_key(),
     })
 
-    # Rewrite transcript paragraphs with a speaker prefix (idempotent: strip
-    # any existing 'Name: ' after the [mm:ss] marker first).
     if txt_path.exists():
-        import re
-        out_lines = []
-        for para in txt_path.read_text(encoding="utf-8").split("\n\n"):
-            p = para.strip()
-            if not p:
-                continue
-            m = re.match(r"^(\[\d+:\d{2}(?::\d{2})?\])\s*(?:[^:\n]{1,20}:\s*)?(.*)$", p, re.DOTALL)
-            if m:
-                stamp, body = m.group(1), m.group(2)
-                secs = 0
-                mm = re.match(r"\[(\d+):(\d{2})(?::(\d{2}))?\]", stamp)
-                if mm:
-                    g = mm.groups()
-                    secs = (int(g[0]) * 3600 + int(g[1]) * 60 + int(g[2])) if g[2] else (int(g[0]) * 60 + int(g[1]))
-                who = _speaker_at(labels, secs)
-                out_lines.append(f"{stamp} {who + ': ' if who else ''}{body}".rstrip())
-            else:
-                out_lines.append(p)
         from common import atomic_write
-        atomic_write(txt_path, "\n\n".join(out_lines) + "\n")
+        text = txt_path.read_text(encoding="utf-8")
+        atomic_write(txt_path, _relabel_transcript(text, labels, _load_asr_segments(base)))
 
     n_speakers = len({l for _, _, l in labels})
     if not getattr(args, "quiet", False):  # pipeline: one notification at the end
@@ -1078,14 +1210,9 @@ def _rename_speaker_in_transcript(text: str, old: str, new: str) -> str:
     return pat.sub(lambda m: m.group(1) + new + ":", text)
 
 
-def cmd_rename_speaker(args: argparse.Namespace) -> int:
-    """Give a diarized speaker a real name: rewrites transcript + speakers.json
-    and stores the voice in the global registry so future recordings
-    recognize this person automatically."""
-    base, old, new = args.base, args.old.strip(), args.new.strip()
-    if not new or len(new) > 20 or ":" in new or "\n" in new or new == "Ich":
-        print(json.dumps({"error": "bad_name", "base": base}))
-        return 1
+def _rename_in_recording(base: str, old: str, new: str) -> tuple[bool, dict]:
+    """Rename one speaker label in speakers.json and the transcript.
+    Returns (changed, speakers-data after the rename)."""
     spk_path = RECORDINGS_DIR / f"{base}.speakers.json"
     data = _read_json(spk_path, {})
     if isinstance(data, list):  # pre-registry format: bare segment list
@@ -1108,21 +1235,68 @@ def cmd_rename_speaker(args: argparse.Namespace) -> int:
             from common import atomic_write
             atomic_write(txt_path, new_text)
             changed = True
+    data = {"segments": segments, "voices": voices,
+            "model": data.get("model", "campplus")}
+    if changed:
+        _write_json(spk_path, data)
+    return changed, data
+
+
+def _propagate_name(name: str, skip_base: str) -> list[str]:
+    """After naming a voice, label the same person in all OTHER recordings
+    where they are still an anonymous 'Sprecher N' — uses the per-speaker
+    embeddings stored in speakers.json, no audio is re-processed."""
+    import speaker
+    registry = speaker.named_vectors()
+    if name not in registry:
+        return []
+    key = speaker.model_key()
+    renamed: list[str] = []
+    for spk_path in sorted(RECORDINGS_DIR.glob("*.speakers.json")):
+        base = spk_path.name[:-len(".speakers.json")]
+        if base == skip_base:
+            continue
+        data = _read_json(spk_path, {})
+        if not isinstance(data, dict) or str(data.get("model", "campplus")) != key:
+            continue
+        labels = {s.get("label") for s in data.get("segments") or []}
+        if name in labels:
+            continue
+        candidates = {lbl: vec for lbl, vec in (data.get("voices") or {}).items()
+                      if vec and str(lbl).startswith("Sprecher ") and lbl in labels}
+        for lbl, who in speaker.match_names(candidates, registry).items():
+            if who == name and _rename_in_recording(base, lbl, name)[0]:
+                renamed.append(base)
+    return renamed
+
+
+def cmd_rename_speaker(args: argparse.Namespace) -> int:
+    """Give a diarized speaker a real name: rewrites transcript + speakers.json,
+    stores the voice in the global registry so future recordings recognize
+    this person automatically, and names them in older recordings too."""
+    base, old, new = args.base, args.old.strip(), args.new.strip()
+    if not new or len(new) > 20 or ":" in new or "\n" in new or new == "Ich":
+        print(json.dumps({"error": "bad_name", "base": base}))
+        return 1
+    changed, data = _rename_in_recording(base, old, new)
     if not changed:
         print(json.dumps({"error": "speaker_not_found", "base": base}))
         return 1
-    _write_json(spk_path, {"segments": segments, "voices": voices})
+    voices = data.get("voices") or {}
     voice_saved = False
+    also: list[str] = []
     if voices.get(new):
         try:
             import speaker
             if str(data.get("model", "campplus")) == speaker.model_key():
                 voice_saved = speaker.save_named_voice(new, voices[new])
+                if voice_saved and not getattr(args, "no_propagate", False):
+                    also = _propagate_name(new, base)
         except Exception as exc:  # noqa: BLE001 — renaming still succeeded
             print(f"[recorder] voice registry skipped: {exc}",
                   file=sys.stderr, flush=True)
     print(json.dumps({"base": base, "renamed": old, "to": new,
-                      "voice_saved": voice_saved}))
+                      "voice_saved": voice_saved, "also_renamed": also}))
     return 0
 
 
@@ -1192,7 +1366,8 @@ def cmd_reassign_speaker(args: argparse.Namespace) -> int:
             moved += 1
     if data.get("segments"):
         _write_json(spk_path, {"segments": data["segments"],
-                               "voices": data.get("voices") or {}})
+                               "voices": data.get("voices") or {},
+                               "model": data.get("model", "campplus")})
     print(json.dumps({"base": base, "stamp": stamp, "new": new,
                       "segments_moved": moved}))
     return 0
@@ -1224,6 +1399,7 @@ def cmd_mark_me(args: argparse.Namespace) -> int:
         if not speaker.enroll_vector(voices[label]):
             print(json.dumps({"error": "enroll_failed", "base": base}))
             return 1
+        speaker.add_me_prototype(voices[label])
         count = int(speaker.load_profile().get("count", 0))
     except Exception as exc:  # noqa: BLE001
         print(json.dumps({"error": f"speaker: {exc}", "base": base}))
@@ -1253,7 +1429,8 @@ def cmd_mark_me(args: argparse.Namespace) -> int:
                 seg["label"] = "Ich"
         voices["Ich"] = voices.pop(label)
         text = _rename_speaker_in_transcript(text, label, "Ich")
-        _write_json(spk_path, {"segments": segments, "voices": voices})
+        _write_json(spk_path, {"segments": segments, "voices": voices,
+                               "model": data.get("model", "campplus")})
         if text:
             from common import atomic_write
             atomic_write(txt_path, text)
@@ -1346,7 +1523,8 @@ def cmd_list(_args: argparse.Namespace) -> int:
 def cmd_delete(args: argparse.Namespace) -> int:
     base = args.base
     for suffix in (".opus", ".meta.json", ".txt", ".progress.json",
-                   ".summary.md", ".notes.json", ".chapters.json", ".speakers.json"):
+                   ".summary.md", ".notes.json", ".chapters.json", ".speakers.json",
+                   SEGMENTS_SUFFIX):
         (RECORDINGS_DIR / f"{base}{suffix}").unlink(missing_ok=True)
     print(json.dumps({"base": base, "status": "deleted"}))
     return 0
@@ -1408,6 +1586,8 @@ def main() -> int:
     s.set_defaults(func=cmd_chapters)
 
     s = sub.add_parser("rename-speaker")
+    s.add_argument("--no-propagate", action="store_true",
+                   help="don't name the same voice in other recordings")
     s.add_argument("base")
     s.add_argument("--old", required=True)
     s.add_argument("--new", required=True)
@@ -1426,6 +1606,8 @@ def main() -> int:
 
     s = sub.add_parser("diarize")
     s.add_argument("base")
+    s.add_argument("--speakers", type=int, default=0,
+                   help="exact number of speakers if known (0 = detect)")
     s.set_defaults(func=cmd_diarize)
 
     s = sub.add_parser("delete")
