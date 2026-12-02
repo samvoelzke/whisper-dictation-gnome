@@ -269,6 +269,57 @@ def apply_document_style(view: Gtk.TextView) -> None:
     view.add_css_class("document")  # harmless no-op on < 1.8
 
 
+_TR_PARA_RE = re.compile(
+    r"^\[(\d+:\d{2}(?::\d{2})?)\]\s*(?:([^:\n\[\]]{1,24}):\s+)?(.*)$", re.DOTALL)
+
+
+def parse_transcript(text: str) -> list[tuple[str, str, str]]:
+    """'[mm:ss] Name: text' paragraphs -> [(stamp, speaker or '', text)].
+    A 'Name:' only counts as speaker if it is short (max. 3 words)."""
+    out = []
+    for para in text.split("\n\n"):
+        p = para.strip()
+        if not p:
+            continue
+        m = _TR_PARA_RE.match(p)
+        if not m:
+            out.append(("", "", p))
+            continue
+        stamp, name, body = m.group(1), (m.group(2) or "").strip(), m.group(3).strip()
+        if name and len(name.split()) > 3:
+            body, name = f"{name}: {body}", ""
+        out.append((stamp, name, body))
+    return out
+
+
+def speaker_initials(name: str) -> str:
+    if name.startswith("Sprecher ") and name[9:].strip().isdigit():
+        return name[9:].strip()
+    parts = [w for w in re.split(r"[\s\-]+", name) if w]
+    if not parts:
+        return "?"
+    if name == "Ich":
+        return "Ich"
+    if len(parts) == 1:
+        return parts[0][0].upper()
+    return (parts[0][0] + parts[-1][0]).upper()
+
+
+def speaker_color_classes(names: list[str]) -> dict[str, str]:
+    """Stable color per speaker: 'Ich' = accent, the others in order of
+    first appearance (same order as the transcript reads)."""
+    classes, i = {}, 1
+    for n in names:
+        if n in classes:
+            continue
+        if n == "Ich":
+            classes[n] = "spk-c0"
+        else:
+            classes[n] = f"spk-c{(i - 1) % 5 + 1}"
+            i += 1
+    return classes
+
+
 def page_header(title: str, subtitle: str = "", end: Gtk.Widget | None = None):
     """Large left-aligned page title with a quiet subtitle (and optional
     actions on the right). Returns (box, subtitle_label)."""
@@ -634,6 +685,63 @@ def install_app_css() -> None:
         .spk-chip-me:hover {
           background: alpha(@accent_bg_color, 0.22);
         }
+        /* Transcript as a conversation: avatar, name, time, text */
+        .tr-chat {
+          padding: 12px 0 48px 0;
+        }
+        .tr-turn {
+          padding: 12px 14px;
+          border-radius: 14px;
+          transition: background 200ms ease;
+        }
+        .tr-turn.playing {
+          background: alpha(@accent_bg_color, 0.08);
+        }
+        .spk-avatar {
+          min-width: 36px;
+          min-height: 36px;
+          border-radius: 9999px;
+          font-weight: 700;
+          font-size: 0.82em;
+          color: white;
+        }
+        .tr-name {
+          font-weight: 700;
+          padding: 0 4px;
+          min-height: 0;
+        }
+        .tr-stamp {
+          font-size: 0.8em;
+          font-weight: 500;
+          padding: 0 6px;
+          min-height: 0;
+          min-width: 0;
+          opacity: 0.55;
+        }
+        .tr-stamp:hover {
+          opacity: 1;
+        }
+        .tr-body {
+          font-size: 1.05em;
+          line-height: 1.55;
+        }
+        .spk-avatar.spk-c0 { background: @accent_bg_color; }
+        .spk-avatar.spk-c1 { background: #26a269; }
+        .spk-avatar.spk-c2 { background: #e66100; }
+        .spk-avatar.spk-c3 { background: #9141ac; }
+        .spk-avatar.spk-c4 { background: #2190a4; }
+        .spk-avatar.spk-c5 { background: #c01c28; }
+        .spk-chip.spk-c1 { color: #26a269; }
+        .spk-chip.spk-c2 { color: #e66100; }
+        .spk-chip.spk-c3 { color: #9141ac; }
+        .spk-chip.spk-c4 { color: #2190a4; }
+        .spk-chip.spk-c5 { color: #c01c28; }
+        .tr-name.spk-c0 { color: @accent_color; }
+        .tr-name.spk-c1 { color: #26a269; }
+        .tr-name.spk-c2 { color: #e66100; }
+        .tr-name.spk-c3 { color: #9141ac; }
+        .tr-name.spk-c4 { color: #2190a4; }
+        .tr-name.spk-c5 { color: #c01c28; }
         /* List row actions appear on hover/keyboard focus only (calm rows) */
         row .row-actions {
           opacity: 0;
@@ -2883,6 +2991,13 @@ class RecorderView(Gtk.Box):
         tr_copy.set_tooltip_text("Transkript kopieren")
         tr_copy.connect("clicked", lambda *_: self._copy(self._transcript_text()))
         tools_l.append(tr_copy)
+        tr_edit = Gtk.ToggleButton(icon_name="document-edit-symbolic",
+                                   valign=Gtk.Align.CENTER)
+        tr_edit.add_css_class("flat")
+        tr_edit.set_tooltip_text("Transkript als Text bearbeiten")
+        tr_edit.connect("toggled", lambda b: self._set_transcript_edit(base, b.get_active()))
+        tools_l.append(tr_edit)
+        self._detail["edit_toggle"] = tr_edit
         center.set_start_widget(tools_l)
         if hasattr(Adw, "InlineViewSwitcher"):
             switcher = Adw.InlineViewSwitcher(stack=content_stack,
@@ -2941,7 +3056,16 @@ class RecorderView(Gtk.Box):
         tr_scroller.set_child(tr_view)
         self._detail["tr_view"] = tr_view
         self._detail["tr_scroller"] = tr_scroller
+        tr_scroller.set_visible(False)  # raw text only while editing
         tr_page.append(tr_scroller)
+        chat_scroller = Gtk.ScrolledWindow(vexpand=True)
+        chat_scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        chat_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        chat_box.add_css_class("tr-chat")
+        chat_scroller.set_child(chat_box)
+        self._detail["chat_scroller"] = chat_scroller
+        self._detail["chat_box"] = chat_box
+        tr_page.append(chat_scroller)
         # empty-state
         tr_empty = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
                            valign=Gtk.Align.CENTER, vexpand=True)
@@ -3186,6 +3310,166 @@ class RecorderView(Gtk.Box):
             buf.apply_tag(spk_tag, buf.get_iter_at_offset(m.start(1)),
                           buf.get_iter_at_offset(m.end(1) + 1))
 
+    # ── detail: transcript as a conversation ────────────────────────────────
+
+    def _render_chat(self, base, text: str) -> None:
+        """Read view of the transcript: one block per speaker turn with an
+        initials avatar, name and time (click = jump there). Consecutive
+        paragraphs of the same person share one block. Without speaker
+        labels (lectures, memos) it is a calm list of timed paragraphs."""
+        box = self._detail.get("chat_box")
+        if box is None:
+            return
+        child = box.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            box.remove(child)
+            child = nxt
+        self._chat_colors: dict = {}
+        self._chat_bodies: list = []   # (Gtk.Label, plain text)
+        self._chat_turns: list = []    # (start seconds, widget)
+        self._chat_playing = None
+        paras = parse_transcript(text)
+        if not paras:
+            return
+        has_speakers = any(name for _s, name, _b in paras)
+        colors = speaker_color_classes([n for _s, n, _b in paras if n])
+        self._chat_colors = colors
+
+        groups: list[list] = []
+        for stamp, name, body in paras:
+            if has_speakers and groups and name and groups[-1][0] == name:
+                groups[-1][1].append((stamp, body))
+            else:
+                groups.append([name, [(stamp, body)]])
+
+        for name, items in groups:
+            turn = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+            turn.add_css_class("tr-turn")
+            if has_speakers:
+                avatar = Gtk.Label(label=speaker_initials(name) if name else "·",
+                                   valign=Gtk.Align.START, halign=Gtk.Align.CENTER)
+                avatar.add_css_class("spk-avatar")
+                if name:
+                    avatar.add_css_class(colors[name])
+                turn.append(avatar)
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, hexpand=True)
+            head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+            first_stamp = items[0][0]
+            if has_speakers and name:
+                name_btn = Gtk.Button(label=name)
+                name_btn.add_css_class("flat")
+                name_btn.add_css_class("tr-name")
+                name_btn.add_css_class(colors[name])
+                name_btn.set_tooltip_text("Diesen Abschnitt einem anderen Sprecher zuordnen")
+                name_btn.connect(
+                    "clicked",
+                    lambda b, st=f"[{first_stamp}]", n=name:
+                        self._open_speaker_assign(base, st, n, 0, 0, anchor=b))
+                head.append(name_btn)
+            if first_stamp:
+                head.append(self._stamp_button(first_stamp))
+            if head.get_first_child() is not None:
+                col.append(head)
+            for idx, (stamp, body) in enumerate(items):
+                lbl = Gtk.Label(label=body, xalign=0, wrap=True, selectable=True)
+                lbl.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+                lbl.add_css_class("tr-body")
+                lbl.set_margin_start(4)
+                self._chat_bodies.append((lbl, body))
+                col.append(lbl)
+                secs = self._ts_to_seconds(f"[{stamp}]") if stamp else None
+                if secs is not None:
+                    self._chat_turns.append((secs, turn))
+            turn.append(col)
+            box.append(turn)
+
+        media = self._media
+        if media is not None and not getattr(self, "_chat_media_hooked", None) is media:
+            media.connect("notify::timestamp", self._on_chat_media_tick)
+            self._chat_media_hooked = media
+
+    def _stamp_button(self, stamp: str) -> Gtk.Button:
+        btn = Gtk.Button(label=stamp, valign=Gtk.Align.CENTER)
+        btn.add_css_class("flat")
+        btn.add_css_class("tr-stamp")
+        btn.add_css_class("numeric")
+        btn.set_tooltip_text("Ab hier abspielen")
+
+        def jump(_b):
+            secs = self._ts_to_seconds(f"[{stamp}]")
+            if secs is not None and self._media is not None:
+                self._seek_to(secs)
+                if not self._media.get_playing():
+                    self._media.play()
+        btn.connect("clicked", jump)
+        return btn
+
+    def _on_chat_media_tick(self, media, _pspec) -> None:
+        turns = getattr(self, "_chat_turns", None)
+        if not turns or media is not self._media:
+            return
+        pos = media.get_timestamp() / 1_000_000
+        current = None
+        for secs, widget in turns:
+            if secs <= pos + 0.3:
+                current = widget
+            else:
+                break
+        if current is not self._chat_playing:
+            if self._chat_playing is not None:
+                self._chat_playing.remove_css_class("playing")
+            if current is not None and media.get_playing():
+                current.add_css_class("playing")
+            self._chat_playing = current if media.get_playing() else None
+
+    def _set_transcript_edit(self, base, editing: bool) -> None:
+        """Pencil toggle: raw text editor (with [mm:ss] and names) vs. the
+        conversation view. Leaving edit mode saves and re-renders."""
+        if not self._detail:
+            return
+        if not editing and self._detail.get("editing"):
+            self._autosave_transcript(base)
+        self._detail["editing"] = editing
+        if self._detail_base == base:
+            self._load_detail_content(base)
+        if editing:
+            self._detail["tr_view"].grab_focus()
+
+    def _chat_search(self, needle: str, reset: bool) -> None:
+        bodies = getattr(self, "_chat_bodies", [])
+        hits = []
+        low = needle.lower()
+        for lbl, text in bodies:
+            if not low or low not in text.lower():
+                lbl.set_text(text)
+                continue
+            parts, i, tl = [], 0, text.lower()
+            while True:
+                j = tl.find(low, i)
+                if j < 0:
+                    parts.append(GLib.markup_escape_text(text[i:]))
+                    break
+                parts.append(GLib.markup_escape_text(text[i:j]))
+                parts.append('<span background="#f6d32d80">'
+                             + GLib.markup_escape_text(text[j:j + len(needle)]) + "</span>")
+                i = j + len(needle)
+            lbl.set_markup("".join(parts))
+            hits.append(lbl)
+        if not hits:
+            self._chat_hit = -1
+            return
+        self._chat_hit = 0 if reset else (getattr(self, "_chat_hit", -1) + 1) % len(hits)
+        target = hits[self._chat_hit]
+        scroller = self._detail.get("chat_scroller")
+        box = self._detail.get("chat_box")
+        if scroller is None or box is None:
+            return
+        coords = target.translate_coordinates(box, 0, 0)
+        if coords:
+            y = coords[-1]
+            scroller.get_vadjustment().set_value(max(0.0, y - 80))
+
     def _load_chapters(self, base) -> None:
         """Fill the chapter popover at the player (jump list, like a podcast
         chapter menu) — chapters no longer eat fixed screen space."""
@@ -3337,6 +3621,9 @@ class RecorderView(Gtk.Box):
             btn = Gtk.Button(label=f"{label} · {t}")
             btn.add_css_class("flat")
             btn.add_css_class("spk-chip")
+            color = getattr(self, "_chat_colors", {}).get(label)
+            if color and label != "Ich":
+                btn.add_css_class(color)
             if label == "Ich":
                 btn.add_css_class("spk-chip-me")
                 btn.set_tooltip_text("Deine Stimme — über dein Stimmprofil erkannt")
@@ -3364,17 +3651,18 @@ class RecorderView(Gtk.Box):
         return names
 
     def _open_speaker_assign(self, base, stamp: str, current: str,
-                             x: float, y: float) -> None:
+                             x: float, y: float, anchor=None) -> None:
         """Popover on a transcript speaker name: reassign THIS paragraph to a
         known/new speaker, or rename the speaker everywhere."""
-        view = self._detail.get("tr_view")
+        view = anchor if anchor is not None else self._detail.get("tr_view")
         if view is None or base is None:
             return
         pop = Gtk.Popover()
         pop.set_parent(view)
-        rect = Gdk.Rectangle()
-        rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
-        pop.set_pointing_to(rect)
+        if anchor is None:
+            rect = Gdk.Rectangle()
+            rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
+            pop.set_pointing_to(rect)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2,
                       margin_top=8, margin_bottom=8,
                       margin_start=8, margin_end=8)
@@ -3510,6 +3798,9 @@ class RecorderView(Gtk.Box):
     def _tr_do_search(self, reset: bool) -> None:
         view = self._detail.get("tr_view")
         if view is None or not hasattr(self, "_tr_search"):
+            return
+        if not self._detail.get("editing"):
+            self._chat_search(self._tr_search.get_text().strip(), reset)
             return
         buf = view.get_buffer()
         tag = buf.get_tag_table().lookup("search-hit")
@@ -4200,17 +4491,20 @@ class RecorderView(Gtk.Box):
         except Exception:
             txt = ""
         self._detail["tr_view"].get_buffer().set_text(txt)
-        self._detail["tr_scroller"].set_visible(has_txt)
+        editing = bool(self._detail.get("editing"))
+        self._detail["tr_scroller"].set_visible(has_txt and editing)
+        self._detail["chat_scroller"].set_visible(has_txt and not editing)
         self._detail["tr_empty"].set_visible(not has_txt and not busy)
 
         self._decorate_transcript()
+        self._render_chat(base, txt if has_txt else "")
         self._load_chapters(base)
         self._load_speakers(base)
 
         self._load_notes(base)
         self._load_tasks(base)
         # search/copy/KI only make sense once a transcript exists
-        for key in ("search_toggle", "copy_btn", "ki_btn"):
+        for key in ("search_toggle", "copy_btn", "ki_btn", "edit_toggle"):
             widget = self._detail.get(key)
             if widget is not None:
                 widget.set_sensitive(has_txt)
