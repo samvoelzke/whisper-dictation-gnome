@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import os
-import platform
 import re
 import subprocess
 import sys
@@ -18,8 +17,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-IS_MACOS = platform.system() == "Darwin"
-IS_LINUX = platform.system() == "Linux"
 
 CONFIG_DIR = Path.home() / ".config" / "whisper-dictation"
 CONFIG_FILE = CONFIG_DIR / "config.json"
@@ -58,7 +55,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "double_tap_window_ms": 400,
     "language": "de",
     "model": "turbo",
-    # "auto": openvino on Linux when available, else faster-whisper; openai on macOS.
+    # "auto": openvino when available, else faster-whisper.
     "backend": "auto",
     # OpenVINO device: AUTO prefers GPU > NPU > CPU (GPU is fastest + reliable
     # for dictation; NPU is opt-in via "NPU" and falls back to GPU if it can't
@@ -321,8 +318,6 @@ def load_config() -> dict[str, Any]:
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     config = dict(DEFAULT_CONFIG)
-    if IS_MACOS:
-        config["paste_mode"] = "cmd_v"
 
     if not CONFIG_FILE.exists():
         save_config(config)
@@ -415,18 +410,16 @@ def rewrite_history(lines: list[str]) -> None:
 
 # ── Hotkeys ──────────────────────────────────────────────────────────────────
 
-# Hotkey spec per logical name:
-#   (label, pynput_attr, pynput_fallback_attrs, evdev_ecode_name)
-# pynput_* are used on macOS, evdev_ecode_name on Linux/Wayland.
-HOTKEY_SPECS: dict[str, tuple[str, str, list[str], str]] = {
-    "ctrl_r": ("Right Ctrl", "ctrl_r", ["ctrl"], "KEY_RIGHTCTRL"),
-    "ctrl_l": ("Left Ctrl", "ctrl_l", ["ctrl"], "KEY_LEFTCTRL"),
-    "alt_r": ("Right Alt", "alt_r", ["alt"], "KEY_RIGHTALT"),
-    "alt_l": ("Left Alt", "alt_l", ["alt"], "KEY_LEFTALT"),
-    "f8": ("F8", "f8", [], "KEY_F8"),
-    "f9": ("F9", "f9", [], "KEY_F9"),
-    "f10": ("F10", "f10", [], "KEY_F10"),
-    "pause": ("Pause", "pause", [], "KEY_PAUSE"),
+# Hotkey spec per logical name: (label, evdev_ecode_name)
+HOTKEY_SPECS: dict[str, tuple[str, str]] = {
+    "ctrl_r": ("Right Ctrl", "KEY_RIGHTCTRL"),
+    "ctrl_l": ("Left Ctrl", "KEY_LEFTCTRL"),
+    "alt_r": ("Right Alt", "KEY_RIGHTALT"),
+    "alt_l": ("Left Alt", "KEY_LEFTALT"),
+    "f8": ("F8", "KEY_F8"),
+    "f9": ("F9", "KEY_F9"),
+    "f10": ("F10", "KEY_F10"),
+    "pause": ("Pause", "KEY_PAUSE"),
 }
 
 
@@ -457,7 +450,7 @@ def evdev_code_for(value: str, ecodes: Any) -> int | None:
         except (IndexError, ValueError):
             return None
     if v.lower() in HOTKEY_SPECS:
-        return getattr(ecodes, HOTKEY_SPECS[v.lower()][3], None)
+        return getattr(ecodes, HOTKEY_SPECS[v.lower()][1], None)
     if v.startswith("KEY_"):
         return getattr(ecodes, v, None)
     return None
@@ -597,7 +590,7 @@ def focused_window_class() -> str | None:
     once it errors we stop calling gdbus so a missing extension costs nothing.
     """
     global _FOCUSED_WINDOW_UNAVAILABLE
-    if _FOCUSED_WINDOW_UNAVAILABLE or IS_MACOS:
+    if _FOCUSED_WINDOW_UNAVAILABLE:
         return None
     try:
         out = subprocess.run(

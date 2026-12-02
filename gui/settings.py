@@ -51,8 +51,6 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 # Config schema, load/save (atomic) and hotkey labels live in the shared core.
 sys.path.insert(0, str(PROJECT_ROOT / "dictation"))
 from common import (  # noqa: E402
-    CACHE_DIR,
-    DEFAULT_CONFIG,
     DEFAULT_PER_APP_MODES,
     DICTATION_MODES,
     HISTORY_FILE,
@@ -2865,6 +2863,29 @@ class RecorderView(Gtk.Box):
         if not (RECORDINGS_DIR / f"{base}.txt").exists():
             self._toast("Erst transkribieren.")
             return
+        # Optional exact speaker count: fixes the hard cases (two similar
+        # voices merged, or one voice split) when the user knows who was there.
+        dlg = Adw.AlertDialog(
+            heading="Sprecher neu erkennen",
+            body="Wie viele Personen sprechen in der Aufnahme? Bei 0 wird die "
+                 "Anzahl automatisch bestimmt.")
+        spin = Gtk.SpinButton.new_with_range(0, 12, 1)
+        spin.set_value(0)
+        spin.set_halign(Gtk.Align.CENTER)
+        dlg.set_extra_child(spin)
+        dlg.add_response("cancel", "Abbrechen")
+        dlg.add_response("ok", "Erkennen")
+        dlg.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_default_response("ok")
+
+        def on_resp(_d, resp):
+            if resp == "ok":
+                self._run_speakers(base, int(spin.get_value()))
+
+        dlg.connect("response", on_resp)
+        dlg.present(self.get_root())
+
+    def _run_speakers(self, base, num_speakers: int = 0) -> None:
         self._toast("Erkenne Sprecher … (kann etwas dauern)")
 
         def done(r: dict) -> bool:
@@ -2881,7 +2902,8 @@ class RecorderView(Gtk.Box):
             return False
 
         def work():
-            r = recorder_call("diarize", base, timeout=900)
+            extra = ["--speakers", str(num_speakers)] if num_speakers > 0 else []
+            r = recorder_call("diarize", base, *extra, timeout=1800)
             GLib.idle_add(done, r)
         threading.Thread(target=work, daemon=True).start()
 
@@ -3043,6 +3065,10 @@ class RecorderView(Gtk.Box):
                 self._toast(f"Benennen fehlgeschlagen: {hint}")
             else:
                 extra = " — wird künftig automatisch erkannt" if r.get("voice_saved") else ""
+                n_also = len(r.get("also_renamed") or [])
+                if n_also:
+                    extra += (f", auch in {n_also} weiteren Aufnahme"
+                              f"{'n' if n_also > 1 else ''} benannt")
                 self._toast(f"„{new}“ gespeichert{extra} ✓")
                 if self._detail_base == base:
                     self._load_detail_content(base)

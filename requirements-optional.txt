@@ -1,0 +1,3 @@
+# Optional: speaker recognition in recordings (no torch, models are
+# downloaded on first activation in the app).
+sherpa-onnx==1.13.3

@@ -29,7 +29,7 @@ if ((${#missing[@]})); then
   echo "  (Installation laeuft trotzdem weiter.)"
 fi
 
-# ── Python venv (rebuild if it points at a foreign interpreter, e.g. macOS) ──
+# ── Python venv (rebuild if it points at a broken or foreign interpreter) ──
 venv_ok=0
 if [[ -x "${VENV}/bin/python" ]] && "${VENV}/bin/python" -c "" >/dev/null 2>&1; then
   venv_ok=1
@@ -42,23 +42,14 @@ if [[ "${venv_ok}" -ne 1 ]]; then
 fi
 
 # ── Python dependencies ─────────────────────────────────────────────────────
-# evdev (hotkey) + numpy; faster-whisper (CPU fallback); openvino-genai for
-# Intel GPU/NPU acceleration. None of these pull torch -> the venv stays lean.
-if ! "${VENV}/bin/python" -c "import faster_whisper, evdev, numpy" >/dev/null 2>&1; then
-  echo "Installiere faster-whisper, evdev, numpy ..."
-  "${VENV}/bin/python" -m pip install faster-whisper evdev numpy
-fi
-if ! "${VENV}/bin/python" -c "import openvino_genai, huggingface_hub" >/dev/null 2>&1; then
-  echo "Installiere openvino-genai (Intel GPU/NPU) ..."
-  "${VENV}/bin/python" -m pip install openvino openvino-genai huggingface_hub
-fi
-# sherpa-onnx: optional speaker recognition (no torch, ~4 MB). Models are
-# downloaded on first activation in the app.
-if ! "${VENV}/bin/python" -c "import sherpa_onnx" >/dev/null 2>&1; then
-  echo "Installiere sherpa-onnx (Sprechererkennung, optional) ..."
-  "${VENV}/bin/python" -m pip install sherpa-onnx || \
-    echo "  (sherpa-onnx optional — Sprechererkennung bleibt sonst deaktiviert)"
-fi
+# Pinned, known-good versions (requirements.txt): evdev (hotkey), numpy,
+# faster-whisper (CPU fallback), openvino-genai (Intel GPU/NPU). None of
+# these pull torch -> the venv stays lean. pip is a no-op when satisfied.
+echo "Installiere Python-Pakete (requirements.txt) ..."
+"${VENV}/bin/python" -m pip install -r "${ROOT}/requirements.txt"
+# sherpa-onnx: optional speaker recognition (no torch, ~4 MB).
+"${VENV}/bin/python" -m pip install -r "${ROOT}/requirements-optional.txt" || \
+  echo "  (sherpa-onnx optional — Sprechererkennung bleibt sonst deaktiviert)"
 
 # Report which OpenVINO devices are available (GPU = Intel Arc; NPU needs the
 # Intel NPU userspace runtime, see README-GNOME.md).

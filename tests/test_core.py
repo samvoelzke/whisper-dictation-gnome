@@ -225,5 +225,162 @@ class TestSpeakerAwareAI(unittest.TestCase):
             self.assertTrue(label and focus)
 
 
+class TestSpeakerClustering(unittest.TestCase):
+    """Re-clustering logic of the diarization (pure numpy, no models)."""
+    def setUp(self):
+        import importlib
+        try:
+            import numpy as np
+            self.np = np
+            self.speaker = importlib.import_module("speaker")
+        except Exception as exc:
+            self.skipTest(f"speaker/numpy: {exc}")
+        rng = np.random.default_rng(0)
+        # Three well-separated "voices" in 64-d, plus per-segment noise.
+        self.voices = [self._unit(rng.normal(size=64)) for _ in range(3)]
+        self.rng = rng
+
+    def _unit(self, v):
+        return v / self.np.linalg.norm(v)
+
+    def _sample(self, voice, noise=0.35):
+        return self._unit(self.voices[voice] + noise * self._unit(self.rng.normal(size=64)))
+
+    def _meeting(self, order, seconds=4.0):
+        segs, vecs, t = [], [], 0.0
+        for v in order:
+            segs.append((t, t + seconds))
+            vecs.append(self._sample(v))
+            t += seconds + 0.2
+        return segs, vecs
+
+    def test_finds_true_speaker_count(self):
+        order = [0, 1, 0, 2, 1, 0, 2, 2, 1, 0, 1, 2]
+        segs, vecs = self._meeting(order)
+        ids, cents = self.speaker.cluster_segments(segs, vecs)
+        self.assertEqual(len(cents), 3)
+        # same voice -> same id, different voice -> different id
+        mapping = {}
+        for v, i in zip(order, ids):
+            self.assertEqual(mapping.setdefault(v, i), i)
+        self.assertEqual(len(set(mapping.values())), 3)
+        self.assertEqual(ids[0], 0)  # numbered by first appearance
+
+    def test_tiny_cluster_is_folded_into_a_real_speaker(self):
+        order = [0, 1] * 8
+        segs, vecs = self._meeting(order)
+        # one 1.2 s blip of an unknown voice must not become its own speaker
+        segs.append((200.0, 201.2))
+        vecs.append(self._sample(2, noise=0.0))
+        ids, cents = self.speaker.cluster_segments(segs, vecs)
+        self.assertEqual(len(cents), 2)
+        self.assertIn(ids[-1], set(ids[:-1]))
+
+    def test_short_segments_inherit_neighbour(self):
+        segs, vecs = self._meeting([0, 1, 0, 1, 0, 1])
+        # an un-embeddable "ja" in the pause right after speaker 1's turn
+        s1_end = segs[1][1]
+        segs.insert(2, (s1_end + 0.02, s1_end + 0.12))
+        vecs.insert(2, None)
+        ids, _ = self.speaker.cluster_segments(segs, vecs)
+        self.assertEqual(ids[2], ids[1])
+
+    def test_forced_speaker_count(self):
+        order = [0, 1, 2, 0, 1, 2, 0, 1, 2]
+        segs, vecs = self._meeting(order)
+        ids, cents = self.speaker.cluster_segments(segs, vecs, num_speakers=2)
+        self.assertEqual(len(cents), 2)
+        ids, cents = self.speaker.cluster_segments(segs, vecs, num_speakers=3)
+        self.assertEqual(len(cents), 3)
+
+    def test_pick_me_threshold_and_margin(self):
+        np = self.np
+        cents = {0: self.voices[0], 1: self.voices[1]}
+        self.assertEqual(self.speaker.pick_me([self._sample(1, 0.2)], cents), 1)
+        self.assertIsNone(self.speaker.pick_me([self.voices[2]], cents))  # nobody
+        mid = self._unit(self.voices[0] + self.voices[1])  # ambiguous
+        self.assertIsNone(self.speaker.pick_me([mid], cents))
+        self.assertIsNone(self.speaker.pick_me([], cents))
+        # any prototype may match (recording voice != dictation voice)
+        self.assertEqual(self.speaker.pick_me(
+            [self.voices[2], np.asarray(self.voices[0])], cents), 0)
+
+    def test_match_names_is_strict_and_one_to_one(self):
+        reg = {"Björn": [self.voices[0]], "Anna": [self.voices[1]]}
+        cents = {0: self._sample(0, 0.2), 1: self._sample(1, 0.2), 2: self.voices[2]}
+        self.assertEqual(self.speaker.match_names(cents, reg), {0: "Björn", 1: "Anna"})
+        # a stranger never gets a name; 'Ich' cluster is excluded
+        self.assertEqual(self.speaker.match_names({2: self.voices[2]}, reg), {})
+        self.assertEqual(self.speaker.match_names(cents, reg, exclude={0}), {1: "Anna"})
+        # any stored reference of a person counts (other room, other mic)
+        reg2 = {"Björn": [self.voices[2], self.voices[0]]}
+        self.assertEqual(self.speaker.match_names({5: self.voices[0]}, reg2), {5: "Björn"})
+
+    def test_merge_turns(self):
+        turns = [(0, 2, "A"), (2.5, 4, "A"), (4.2, 5, "B"), (7, 8, "B")]
+        self.assertEqual(self.speaker.merge_turns(turns),
+                         [(0, 4, "A"), (4.2, 5, "B"), (7, 8, "B")])
+
+
+class TestSpeakerTranscript(unittest.TestCase):
+    """Speaker labels in the transcript follow the audio, not paragraph starts."""
+    TURNS = [(0.0, 6.0, "Ich"), (6.2, 12.0, "Sprecher 2"), (12.5, 20.0, "Ich")]
+    SEGS = [(0.0, 3.0, "Hast du es geschickt?"), (3.0, 5.8, "In Teams?"),
+            (6.3, 11.5, "Ja, in der Besprechung."), (12.6, 19.0, "Okay, danke.")]
+
+    def setUp(self):
+        import importlib
+        try:
+            self.recorder = importlib.import_module("recorder")
+        except Exception as exc:
+            self.skipTest(f"recorder import: {exc}")
+
+    def _plain(self):
+        paras = self.recorder._segments_to_paragraphs(self.SEGS, offset=0.0)
+        return "".join(f"[{self.recorder._fmt_ts(s)}] {t}\n\n" for s, t in paras)
+
+    def test_splits_paragraph_at_speaker_change(self):
+        out = self.recorder._relabel_transcript(self._plain(), self.TURNS, self.SEGS)
+        self.assertEqual(out,
+                         "[00:00] Ich: Hast du es geschickt? In Teams?\n\n"
+                         "[00:06] Sprecher 2: Ja, in der Besprechung.\n\n"
+                         "[00:12] Ich: Okay, danke.\n")
+
+    def test_word_timings_split_a_mixed_segment(self):
+        # Whisper put question and answer into ONE segment; words tell apart.
+        seg = (0.0, 11.5, "Hast du es geschickt? Ja, in Teams.",
+               [[0.0, 1.0, " Hast"], [1.0, 1.5, " du"], [1.5, 2.0, " es"],
+                [2.0, 3.0, " geschickt?"], [6.5, 7.0, " Ja,"], [7.0, 7.5, " in"],
+                [7.5, 8.5, " Teams."]])
+        labeled = self.recorder._label_segments([seg], self.TURNS)
+        self.assertEqual([(t, lbl) for _s, _e, t, lbl in labeled],
+                         [("Hast du es geschickt?", "Ich"),
+                          ("Ja, in Teams.", "Sprecher 2")])
+
+    def test_rerun_is_idempotent(self):
+        once = self.recorder._relabel_transcript(self._plain(), self.TURNS, self.SEGS)
+        twice = self.recorder._relabel_transcript(once, self.TURNS, self.SEGS)
+        self.assertEqual(once, twice)
+
+    def test_edited_transcript_keeps_text(self):
+        edited = "[00:00] Hast du es geschickt? In Teams? Ja, in der Besprechung.\n\n" \
+                 "[00:12] Okay, danke (korrigiert).\n"
+        out = self.recorder._relabel_transcript(edited, self.TURNS, self.SEGS)
+        # text is never rewritten; each paragraph gets its dominant speaker
+        self.assertEqual(out,
+                         "[00:00] Ich: Hast du es geschickt? In Teams? Ja, in der Besprechung.\n\n"
+                         "[00:12] Ich: Okay, danke (korrigiert).\n")
+
+    def test_no_segments_uses_overlap_not_start(self):
+        text = "[00:05] Kurz noch und dann die Antwort.\n"
+        out = self.recorder._relabel_transcript(text, self.TURNS, [])
+        # 5-20 s: Ich talks 8.5 s, Sprecher 2 5.8 s -> Ich
+        self.assertTrue(out.startswith("[00:05] Ich: "))
+        text = "[00:00] Frage.\n\n[00:05] Lange Antwort.\n\n[00:12] Danke.\n"
+        out = self.recorder._relabel_transcript(text, self.TURNS, [])
+        # paragraph 5-12 s: 1 s Ich vs 5.8 s Sprecher 2 (old code: start -> Ich)
+        self.assertIn("[00:05] Sprecher 2: Lange Antwort.", out)
+
+
 if __name__ == "__main__":
     unittest.main()

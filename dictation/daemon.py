@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import platform
 import re
@@ -25,11 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import (
     CACHE_DIR,
     DICTATION_MODES,
-    HISTORY_FILE,
-    HOTKEY_SPECS,
     IPC_SOCKET,
-    IS_LINUX,
-    IS_MACOS,
     FASTER_MODEL_MAP,
     OV_MODEL_REPOS,
     append_history,
@@ -49,15 +44,6 @@ from common import (
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 WHISPER_REPO_ROOT = PROJECT_ROOT / "whisper"
-
-# macOS records via sounddevice; Linux records via arecord (PipeWire/ALSA).
-if IS_MACOS:
-    try:
-        import sounddevice as sd
-    except ImportError:
-        sd = None  # type: ignore[assignment]
-else:
-    sd = None  # type: ignore[assignment]
 
 # Optional Ollama text cleanup. Chat-style prompt with few-shot examples (the
 # pattern competitor dictation tools use) so a mid-size model edits the text
@@ -124,10 +110,6 @@ _YDOTOOL_KEYS = {
 
 
 def notify(summary: str, body: str = "") -> None:
-    if IS_MACOS:
-        script = f'display notification "{body}" with title "{summary}"'
-        subprocess.run(["osascript", "-e", script], check=False, capture_output=True)
-        return
     if shutil_which("notify-send") is None:
         return
     command = [
@@ -177,44 +159,6 @@ def shutil_which(binary: str) -> str | None:
     return None
 
 
-def _ax_is_process_trusted() -> bool:
-    try:
-        import ctypes, ctypes.util
-        lib = ctypes.cdll.LoadLibrary(
-            ctypes.util.find_library("ApplicationServices") or
-            "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
-        )
-        lib.AXIsProcessTrusted.restype = ctypes.c_bool
-        return bool(lib.AXIsProcessTrusted())
-    except Exception:
-        return True
-
-
-def check_macos_accessibility() -> None:
-    """Exit with clear instructions if Accessibility permission is missing."""
-    if _ax_is_process_trusted():
-        return
-
-    real_python = os.path.realpath(sys.executable)
-    print(
-        f"\n[whisper-dictation] FEHLER: Accessibility-Berechtigung fehlt!\n"
-        f"  Systemeinstellungen -> Datenschutz & Sicherheit -> Bedienungshilfen\n"
-        f"  -> + klicken -> Cmd+Shift+G -> diesen Pfad einfuegen:\n"
-        f"  {real_python}\n"
-        f"  -> Schalter aktivieren -> Daemon neu starten.\n",
-        flush=True,
-    )
-    notify(
-        "Accessibility-Berechtigung fehlt",
-        "Systemeinstellungen -> Bedienungshilfen -> Python eintragen, dann Daemon neu starten.",
-    )
-    subprocess.run(
-        ["open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"],
-        check=False, capture_output=True,
-    )
-    sys.exit(1)
-
-
 def read_wav_mono(path: Path) -> np.ndarray:
     with wave.open(str(path), "rb") as wav_file:
         channels = wav_file.getnchannels()
@@ -242,7 +186,7 @@ class WhisperDictationDaemon:
     def __init__(self, config: dict[str, Any]):
         self.config = config
         # The key value is stored as-is: a logical name (ctrl_r), a raw evdev
-        # name (KEY_F9), or a captured "code:N[:label]". Resolved per platform.
+        # name (KEY_F9), or a captured "code:N[:label]". Resolved via evdev.
         self.hotkey_name = str(config["double_tap_key"])
         self.hotkey_label = key_label(self.hotkey_name) or "Right Ctrl"
         self.hotkey_mode = str(config.get("hotkey_mode", "double_tap")).lower()
@@ -272,15 +216,11 @@ class WhisperDictationDaemon:
         self.lock = threading.RLock()
         self._infer_lock = threading.Lock()  # serialize model inference (dictation + IPC)
 
-        # Linux: arecord subprocess; macOS: sounddevice thread.
+        # arecord subprocess (PipeWire/ALSA).
         self.recording_process: subprocess.Popen[bytes] | None = None
-        self.recording_sd_thread: threading.Thread | None = None
-        self.recording_sd_stop: threading.Event | None = None
-        self.recording_sd_frames: list[np.ndarray] = []
 
-        # Hotkey listener handles (one path per platform).
-        self.listener: Any = None  # pynput listener (macOS)
-        self.listener_thread: threading.Thread | None = None  # evdev (Linux)
+        # evdev hotkey listener.
+        self.listener_thread: threading.Thread | None = None
         self._evdev_devices: list[Any] = []
 
         self.recording_file: Path | None = None
@@ -296,11 +236,8 @@ class WhisperDictationDaemon:
         backend = str(self.config.get("backend", "auto")).lower()
         if backend in ("faster", "openai", "openvino"):
             return backend
-        # auto: openai-whisper on macOS (keeps MPS); on Linux prefer OpenVINO
-        # (Intel GPU/NPU) when available and the model has an OV export, else
-        # fall back to faster-whisper on CPU.
-        if IS_MACOS:
-            return "openai"
+        # auto: prefer OpenVINO (Intel GPU/NPU) when available and the model
+        # has an OV export, else fall back to faster-whisper on CPU.
         import importlib.util
         model_name = str(self.config.get("model", "turbo"))
         if (
@@ -318,8 +255,6 @@ class WhisperDictationDaemon:
         Resolved by control name ('Capture') — numeric control ids are
         card-specific and would hit a random control on other hardware.
         """
-        if not IS_LINUX:
-            return
         device = str(self.config.get("record_device", "default"))
         m = re.match(r"(?:plug)?hw:(\d+)", device)
         if not m:
@@ -349,8 +284,6 @@ class WhisperDictationDaemon:
     # -- Startup ----------------------------------------------------------------
 
     def run(self) -> None:
-        if IS_MACOS:
-            check_macos_accessibility()
         self._init_mic_volume()
         try:
             self._load_model()
@@ -365,10 +298,7 @@ class WhisperDictationDaemon:
             raise SystemExit(0)
         self._start_ipc_server()
 
-        if IS_MACOS:
-            self._start_listener_macos()
-        else:
-            self._start_listener_linux()
+        self._start_listener_linux()
 
     def _load_model(self) -> None:
         model_name = str(self.config["model"])
@@ -416,9 +346,7 @@ class WhisperDictationDaemon:
                 sys.path.insert(0, str(WHISPER_REPO_ROOT))
             import whisper
 
-            device = "cuda" if cuda_available() else (
-                "mps" if (IS_MACOS and self._mps_available()) else "cpu"
-            )
+            device = "cuda" if cuda_available() else "cpu"
             print(f"[whisper-dictation] openai-whisper device={device}", flush=True)
             self.model = whisper.load_model(
                 model_name,
@@ -434,54 +362,6 @@ class WhisperDictationDaemon:
         self.ov_pipe, self._ov_device = load_ov_pipeline(
             self.config, model_name, "whisper-dictation", notify=notify,
         )
-
-    @staticmethod
-    def _mps_available() -> bool:
-        try:
-            import torch
-            return bool(torch.backends.mps.is_available())
-        except Exception:
-            return False
-
-    # -- Hotkey: macOS (pynput) -------------------------------------------------
-
-    def _start_listener_macos(self) -> None:
-        from pynput import keyboard
-
-        # macOS only supports the named keys; captured codes fall back.
-        name = self.hotkey_name.lower()
-        if name not in HOTKEY_SPECS:
-            print(f"[whisper-dictation] hotkey {self.hotkey_name!r} unsupported on "
-                  f"macOS; using Right Ctrl", file=sys.stderr, flush=True)
-            name = "ctrl_r"
-        _, pynput_attr, fallback_attrs, _ = HOTKEY_SPECS[name]
-        self._mac_hotkey = getattr(keyboard.Key, pynput_attr)
-        self._mac_fallbacks = frozenset(
-            getattr(keyboard.Key, name) for name in fallback_attrs
-        )
-
-        def is_hotkey(key: Any) -> bool:
-            return key == self._mac_hotkey or key in self._mac_fallbacks
-
-        def on_press(key: Any) -> None:
-            if is_hotkey(key):
-                if self.hotkey_mode == "push_to_talk":
-                    self._ptt_start()
-            else:
-                with self.lock:
-                    self.last_hotkey_release = None
-
-        def on_release(key: Any) -> None:
-            if is_hotkey(key):
-                if self.hotkey_mode == "push_to_talk":
-                    self._ptt_stop()
-                else:
-                    self._register_release()
-
-        self.listener = keyboard.Listener(on_press=on_press, on_release=on_release)
-        print("[whisper-dictation] pynput listener started", flush=True)
-        self.listener.start()
-        self.listener.join()
 
     # -- Hotkey: Linux/Wayland (evdev) ------------------------------------------
 
@@ -789,7 +669,7 @@ class WhisperDictationDaemon:
                 self.stop_recording()
 
     def _is_recording(self) -> bool:
-        return self.recording_process is not None or self.recording_sd_thread is not None
+        return self.recording_process is not None
 
     def _ptt_start(self) -> None:
         """Push-to-talk: key pressed -> start recording."""
@@ -868,58 +748,6 @@ class WhisperDictationDaemon:
         process.send_signal(signal.SIGINT)  # type: ignore[union-attr]
         return process  # type: ignore[return-value]
 
-    # -- Recording: macOS (sounddevice) -----------------------------------------
-
-    def _start_recording_macos(self, output_path: Path) -> None:
-        if sd is None:
-            raise RuntimeError(
-                "sounddevice ist nicht installiert (pip install sounddevice)."
-            )
-
-        self.recording_sd_frames = []
-        self.recording_sd_stop = threading.Event()
-        stop_event = self.recording_sd_stop
-        frames = self.recording_sd_frames
-
-        def _record() -> None:
-            device_cfg = str(self.config.get("record_device", "default"))
-            device_arg: str | int | None = None if device_cfg == "default" else device_cfg
-            try:
-                with sd.InputStream(
-                    samplerate=16000,
-                    channels=1,
-                    dtype="int16",
-                    device=device_arg,
-                    blocksize=1024,
-                ) as stream:
-                    while not stop_event.is_set():
-                        data, _ = stream.read(1024)
-                        frames.append(data.copy())
-            except Exception as exc:
-                print(f"[whisper-dictation] sounddevice error: {exc}", file=sys.stderr, flush=True)
-
-        self.recording_sd_thread = threading.Thread(target=_record, daemon=True)
-        self.recording_sd_thread.start()
-
-    def _stop_recording_macos(self, output_path: Path) -> None:
-        if self.recording_sd_stop is not None:
-            self.recording_sd_stop.set()
-        if self.recording_sd_thread is not None:
-            self.recording_sd_thread.join(timeout=3)
-        self.recording_sd_thread = None
-        self.recording_sd_stop = None
-
-        frames = self.recording_sd_frames
-        self.recording_sd_frames = []
-
-        if frames:
-            audio_data = np.concatenate(frames, axis=0)
-            with wave.open(str(output_path), "wb") as wf:
-                wf.setnchannels(1)
-                wf.setsampwidth(2)
-                wf.setframerate(16000)
-                wf.writeframes(audio_data.tobytes())
-
     # -- Recording: common ------------------------------------------------------
 
     def start_recording(self, ui_delay: float = 0.0) -> None:
@@ -930,10 +758,7 @@ class WhisperDictationDaemon:
         output_path = Path(handle.name)
         self.recording_file = output_path
 
-        if IS_MACOS:
-            self._start_recording_macos(output_path)
-        else:
-            self._start_recording_linux(output_path)
+        self._start_recording_linux(output_path)
 
         print(f"[whisper-dictation] recording started file={output_path}", flush=True)
         self.recording_timer = threading.Timer(
@@ -989,26 +814,15 @@ class WhisperDictationDaemon:
                 self.recording_timer.cancel()
                 self.recording_timer = None
 
-            if IS_MACOS:
-                worker = threading.Thread(
-                    target=self._stop_and_transcribe_macos,
-                    args=(output_path,),
-                    daemon=True,
-                )
-            else:
-                process = self._stop_recording_linux()
-                worker = threading.Thread(
-                    target=self._stop_and_transcribe_linux,
-                    args=(process, output_path),
-                    daemon=True,
-                )
+            process = self._stop_recording_linux()
+            worker = threading.Thread(
+                target=self._stop_and_transcribe_linux,
+                args=(process, output_path),
+                daemon=True,
+            )
 
         worker.start()
         self._status("✍️ Transkribiere…", "Aufnahme wird erkannt", urgency="critical", timeout_ms=0)
-
-    def _stop_and_transcribe_macos(self, output_path: Path) -> None:
-        self._stop_recording_macos(output_path)
-        self._transcribe_and_paste(output_path)
 
     def _stop_and_transcribe_linux(
         self, process: subprocess.Popen[bytes], output_path: Path
@@ -1224,8 +1038,6 @@ class WhisperDictationDaemon:
     # -- IPC server (GUI workbench) ---------------------------------------------
 
     def _start_ipc_server(self) -> None:
-        if IS_MACOS:
-            return  # Linux first; macOS could be added later
         import socket as _socket
         try:
             if IPC_SOCKET.exists():
@@ -1306,8 +1118,6 @@ class WhisperDictationDaemon:
         restore=False keeps the text in the clipboard (used by command mode, so
         a read-only target like a web page still leaves the result available).
         """
-        if IS_MACOS:
-            return self._paste_macos(text)
         return self._paste_linux(text, restore=restore)
 
     def _paste_linux(self, text: str, restore: bool = True) -> bool:
@@ -1360,17 +1170,6 @@ class WhisperDictationDaemon:
             threading.Thread(target=_restore, args=(saved,), daemon=True).start()
         return True
 
-    def _paste_macos(self, text: str) -> bool:
-        subprocess.run(["pbcopy"], input=text.encode("utf-8"), check=True)
-        time.sleep(0.15)
-        print("[whisper-dictation] paste mode=osascript", flush=True)
-        subprocess.run(
-            ["osascript", "-e",
-             'tell application "System Events" to keystroke "v" using command down'],
-            check=False, capture_output=True,
-        )
-        return True
-
     def _resolve_paste_mode(self) -> str:
         configured = str(self.config["paste_mode"]).lower()
         if configured != "auto":
@@ -1389,9 +1188,6 @@ class WhisperDictationDaemon:
         of the memo; terminal states use "normal" + a short timeout so the
         bubble auto-dismisses.
         """
-        if IS_MACOS:
-            notify(summary, body)
-            return
         self._notify_id = _notify_send_linux(
             summary, body, urgency, timeout_ms, self._notify_id
         )
@@ -1400,7 +1196,7 @@ class WhisperDictationDaemon:
 
     def _play_sound(self, event: str) -> None:
         """Best-effort freedesktop sound cue (tray-less status feedback)."""
-        if not self.config.get("sound_cue", True) or IS_MACOS:
+        if not self.config.get("sound_cue", True):
             return
         player = shutil_which("canberra-gtk-play")
         if player is None:
@@ -1464,10 +1260,6 @@ class WhisperDictationDaemon:
             if self.recording_process is not None:
                 self.recording_process.send_signal(signal.SIGINT)
                 self.recording_process = None
-            if self.recording_sd_stop is not None:
-                self.recording_sd_stop.set()
-            if self.listener is not None:
-                self.listener.stop()
         srv = getattr(self, "_ipc_srv", None)
         if srv is not None:
             try:
