@@ -721,6 +721,13 @@ def install_app_css() -> None:
                                       alpha(#9141ac, 0.05));
           border-left: 1px solid alpha(@borders, 0.5);
         }
+        .task-excerpt {
+          padding: 10px 12px;
+          border-radius: 12px;
+          background: @view_bg_color;
+          font-size: 0.95em;
+          line-height: 1.45;
+        }
         .task-source {
           padding: 16px 18px;
           border-radius: 16px;
@@ -5737,6 +5744,114 @@ def open_inbox_item(parent: Gtk.Widget, ref: str) -> None:
     dlg.present(parent.get_root())
 
 
+def _transcript_excerpt(base: str, secs, before: float = 20, after: float = 70,
+                        max_chars: int = 700) -> str:
+    """What was said around a moment: '[08:04] Björn: …' paragraphs."""
+    if secs is None:
+        return ""
+    try:
+        text = (RECORDINGS_DIR / f"{base}.txt").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    out, size = [], 0
+    for stamp, name, body in parse_transcript(text):
+        t = RecorderView._ts_to_seconds(f"[{stamp}]") if stamp else None
+        if t is None or not (secs - before <= t <= secs + after):
+            continue
+        line = f"[{stamp}] {name + ': ' if name else ''}{body}"
+        if size and size + len(line) > max_chars:
+            break
+        out.append(line[:max_chars])
+        size += len(line)
+    return "\n\n".join(out)
+
+
+def _task_player(audio: Path, secs: float, stamp: str, media_ref: dict) -> Gtk.Widget:
+    """Listen to the moment a task came up without leaving the task:
+    play/pause, ±10 s and a slim scrubber, starting at the task's time."""
+    media = Gtk.MediaFile.new_for_filename(str(audio))
+    media_ref["m"] = media
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+    play = Gtk.Button(label=f"▶  Stelle anhören · {stamp}", halign=Gtk.Align.START)
+    play.add_css_class("pill")
+    play.add_css_class("ai-action")
+    row.append(play)
+    back = Gtk.Button(icon_name="media-seek-backward-symbolic", visible=False,
+                      valign=Gtk.Align.CENTER)
+    back.add_css_class("flat")
+    back.add_css_class("circular")
+    back.set_tooltip_text("10 Sekunden zurück")
+    fwd = Gtk.Button(icon_name="media-seek-forward-symbolic", visible=False,
+                     valign=Gtk.Align.CENTER)
+    fwd.add_css_class("flat")
+    fwd.add_css_class("circular")
+    fwd.set_tooltip_text("10 Sekunden vor")
+    row.append(back)
+    row.append(fwd)
+    time_lbl = Gtk.Label(label="", valign=Gtk.Align.CENTER)
+    time_lbl.add_css_class("numeric")
+    time_lbl.add_css_class("dimmed")
+    row.append(time_lbl)
+    box.append(row)
+    scrub = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, 1)
+    scrub.set_draw_value(False)
+    scrub.add_css_class("player-scrub")
+    scrub.set_visible(False)
+    box.append(scrub)
+    state = {"started": False, "pending": None}
+
+    def fmt(x: float) -> str:
+        x = max(0, int(x))
+        return f"{x // 3600}:{x % 3600 // 60:02d}:{x % 60:02d}" if x >= 3600 \
+            else f"{x // 60:02d}:{x % 60:02d}"
+
+    def seek(to: float) -> None:
+        if media.is_prepared():
+            media.seek(int(max(0.0, to) * 1_000_000))
+        else:
+            state["pending"] = to
+
+    def on_prepared(*_a):
+        if media.is_prepared() and state["pending"] is not None:
+            media.seek(int(state["pending"] * 1_000_000))
+            state["pending"] = None
+
+    def toggle(*_a):
+        if not state["started"]:
+            state["started"] = True
+            seek(max(0.0, secs - 3))  # a breath before the moment
+            back.set_visible(True)
+            fwd.set_visible(True)
+            scrub.set_visible(True)
+        if media.get_playing():
+            media.pause()
+        else:
+            media.play()
+
+    def on_playing(*_a):
+        playing = media.get_playing()
+        play.set_label(("⏸  Pause" if playing else "▶  Weiter") if state["started"]
+                       else f"▶  Stelle anhören · {stamp}")
+
+    def on_time(*_a):
+        pos = media.get_timestamp() / 1_000_000
+        dur = media.get_duration() / 1_000_000
+        if dur > 0:
+            scrub.get_adjustment().set_upper(dur)
+            time_lbl.set_label(f"{fmt(pos)} / {fmt(dur)}")
+        scrub.set_value(pos)
+
+    play.connect("clicked", toggle)
+    back.connect("clicked", lambda *_: seek(media.get_timestamp() / 1_000_000 - 10))
+    fwd.connect("clicked", lambda *_: seek(media.get_timestamp() / 1_000_000 + 10))
+    scrub.connect("change-value", lambda _s, _sc, val: (seek(val), False)[1])
+    media.connect("notify::prepared", on_prepared)
+    media.connect("notify::playing", on_playing)
+    media.connect("notify::timestamp", on_time)
+    return box
+
+
 def open_task_dialog(parent: Gtk.Widget, item: dict, *, on_changed, open_cb,
                      toast, undo=None) -> None:
     """A task in detail: edit text, priority and deadline, see where it came
@@ -5799,20 +5914,40 @@ def open_task_dialog(parent: Gtk.Widget, item: dict, *, on_changed, open_cb,
     meta = Gtk.Label(label=" · ".join(src_bits), xalign=0, wrap=True, hexpand=True)
     meta_row.append(meta)
     stamp = str(task.get("time") or "").strip("[]")
+    media_ref = {"m": None}
     if item["source"] == "recording":
         secs = RecorderView._ts_to_seconds(f"[{stamp}]") if stamp else None
-        jump = Gtk.Button(label=f"▶  Stelle anhören · {stamp}" if secs is not None
-                          else "Aufnahme öffnen", halign=Gtk.Align.START)
-        jump.add_css_class("pill")
-        jump.add_css_class("ai-action")
-        jump.connect("clicked", lambda *_: (dlg.force_close(), open_cb(item["ref"], secs)))
-        meta_row.append(jump)
+        audio = RECORDINGS_DIR / f"{item['ref']}.opus"
+        if secs is not None and audio.exists() and hasattr(Gtk, "MediaFile"):
+            meta_row.append(_task_player(audio, float(secs), stamp, media_ref))
+        excerpt = _transcript_excerpt(item["ref"], secs)
+        if excerpt:
+            ex = Gtk.Label(label=excerpt, xalign=0, wrap=True, selectable=True,
+                           wrap_mode=Pango.WrapMode.WORD_CHAR)
+            ex.add_css_class("task-excerpt")
+            meta_row.append(ex)
+        open_btn = Gtk.Button(label="In der Aufnahme öffnen", halign=Gtk.Align.START)
+        open_btn.add_css_class("flat")
+        open_btn.add_css_class("ai-link")
+        open_btn.connect("clicked", lambda *_: (dlg.force_close(), open_cb(item["ref"], None)))
+        meta_row.append(open_btn)
+
     elif item["source"] == "inbox":
         show = Gtk.Button(label="✉  Nachricht ansehen", halign=Gtk.Align.START)
         show.add_css_class("pill")
         show.connect("clicked", lambda *_: open_inbox_item(parent, item["ref"]))
         meta_row.append(show)
     box.append(meta_row)
+
+    def stop_media(*_a):
+        m = media_ref.get("m")
+        if m is not None:
+            try:
+                m.pause()
+            except Exception:
+                pass
+            media_ref["m"] = None
+    dlg.connect("closed", stop_media)
 
     # editable fields
     group = Adw.PreferencesGroup()
