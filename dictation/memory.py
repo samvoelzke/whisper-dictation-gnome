@@ -683,6 +683,62 @@ def unlearned_items() -> list[str]:
     return [r[0] for r in rows]
 
 
+def _task_sources() -> list[tuple[str, str, Path, dict]]:
+    """(id-prefix, title, path, data) for every task file."""
+    out = []
+    for meta_path in RECORDINGS_DIR.glob("*.meta.json"):
+        base = meta_path.name[:-len(".meta.json")]
+        path = RECORDINGS_DIR / f"{base}.tasks.json"
+        data = _read_json(path, None)
+        if isinstance(data, dict):
+            out.append((f"rec:{base}", str(_read_json(meta_path, {}).get("title", base)),
+                        path, data))
+    for path in sorted(INBOX_DIR.glob("*.json")) if INBOX_DIR.exists() else []:
+        data = _read_json(path, None)
+        if isinstance(data, dict):
+            out.append((f"inbox:{path.stem}", f"Nachricht: {data.get('title', '')}", path, data))
+    data = _read_json(MANUAL_TASKS, None)
+    if isinstance(data, dict):
+        out.append(("manual", "eigene Aufgabe", MANUAL_TASKS, data))
+    return out
+
+
+def open_tasks(limit: int = 80) -> list[dict]:
+    """Sam's open tasks with stable ids ('rec:<base>#3'), newest sources first."""
+    rows = []
+    for prefix, title, path, data in _task_sources():
+        for i, t in enumerate(data.get("tasks", [])):
+            if isinstance(t, dict) and t.get("mine", True) and not t.get("done"):
+                rows.append({"id": f"{prefix}#{i}", "task": str(t.get("task", "")),
+                             "from": t.get("from", ""), "due": t.get("due", ""),
+                             "due_date": t.get("due_date", ""), "priority": t.get("priority", ""),
+                             "source_title": title,
+                             "mtime": path.stat().st_mtime if path.exists() else 0})
+    rows.sort(key=lambda r: -r["mtime"])
+    return rows[:limit]
+
+
+def update_task(task_id: str, changes: dict) -> str:
+    """Apply changes to one task by id; returns its text ('' if not found).
+    None values are ignored."""
+    prefix, _, idx = task_id.rpartition("#")
+    for pfx, _title, path, data in _task_sources():
+        if pfx != prefix:
+            continue
+        try:
+            task = data.get("tasks", [])[int(idx)]
+        except (ValueError, IndexError):
+            return ""
+        for key, value in changes.items():
+            if value is not None:
+                task[key] = value
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(path)
+        return str(task.get("task", ""))
+    return ""
+
+
 def open_tasks_text(limit: int = 25) -> str:
     """Compact list of Sam's open tasks across all sources, by priority."""
     rank = {"hoch": 0, "mittel": 1, "niedrig": 2}
@@ -706,8 +762,11 @@ def open_tasks_text(limit: int = 25) -> str:
     items.sort(key=lambda x: rank.get(x[0].get("priority"), 1))
     lines = []
     for t, src in items[:limit]:
+        due = t.get("due_date") or t.get("due")
         extra = ", ".join(b for b in (f"von {t['from']}" if t.get("from") else "",
-                                      f"bis {t['due']}" if t.get("due") else "") if b)
+                                      f"bis {due}" if due else "",
+                                      f"Reihenfolge {t['order']}" if t.get("order") else "")
+                          if b)
         lines.append(f"- [{t.get('priority', 'mittel')}] {t.get('task', '')}"
                      f"{' (' + extra + ')' if extra else ''} — aus {src}")
     return "\n".join(lines)

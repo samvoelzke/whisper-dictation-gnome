@@ -649,6 +649,42 @@ class TestMemory(unittest.TestCase):
         self.assertIn("Update per Mail", seen["prompt"])
         self.assertIn("[00:32] Ich:", seen["prompt"])  # transcript around the mark
 
+    def test_inbox_reconciles_with_known_tasks(self):
+        from unittest import mock
+        tpath = self.rec / "20261118-131622_Import.tasks.json"
+        tpath.write_text(json.dumps({"tasks": [
+            {"task": "Fertigungsreports für Lars freischalten", "priority": "mittel",
+             "mine": True, "from": "Björn", "due": "", "due_date": "", "done": False}]}))
+        seen = {}
+
+        def fake(cfg, messages, **kw):
+            seen["prompt"] = messages[-1]["content"]
+            return {"title": "Mail Björn: To-dos", "image_text": "",
+                    "summary": "Eine neu, eine bekannt.",
+                    "tasks": [
+                        {"task": "Reports für Lars freischalten", "priority": "hoch",
+                         "mine": True, "owner": "Ich", "from": "Björn", "due": "bis Freitag",
+                         "due_date": "2026-12-05", "order": 1,
+                         "existing_id": "rec:20261118-131622_Import#0"},
+                        {"task": "Ticket 774 klären", "priority": "mittel", "mine": True,
+                         "owner": "Ich", "from": "Björn", "due": "", "due_date": "",
+                         "order": 2, "existing_id": ""}]}
+        with mock.patch.object(self.recorder, "llm_chat", fake):
+            r = self.recorder.inbox_add("1. Reports für Lars\n2. Ticket 774", None, {})
+        self.assertIn("[rec:20261118-131622_Import#0]", seen["prompt"])
+        self.assertEqual((r["tasks"], r["updated"]), (1, 1))
+        old = json.loads(tpath.read_text())["tasks"][0]
+        self.assertEqual((old["due_date"], old["order"], old["priority"]),
+                         ("2026-12-05", 1, "hoch"))
+        self.assertEqual([x["status"] for x in r["list"]], ["bekannt", "neu"])
+
+    def test_due_date_normalisation(self):
+        n = self.recorder._norm_due_date
+        self.assertEqual(n("2026-12-05"), "2026-12-05")
+        self.assertEqual(n("5.12.2026"), "2026-12-05")
+        self.assertEqual(n("bis Freitag"), "")
+        self.assertEqual(n("2026-13-40"), "")
+
     def test_images_need_claude(self):
         with self.assertRaises(RuntimeError):
             common.llm_chat({"llm_provider": "ollama"}, [{"role": "user", "content": "x"}],

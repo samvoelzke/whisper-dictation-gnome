@@ -797,9 +797,11 @@ TASKS_SCHEMA = {
                     "owner": {"type": "string"},
                     "from": {"type": "string"},
                     "due": {"type": "string"},
+                    "due_date": {"type": "string"},
                     "time": {"type": "string"},
                 },
-                "required": ["task", "priority", "mine", "owner", "from", "due", "time"],
+                "required": ["task", "priority", "mine", "owner", "from", "due", "due_date",
+                             "time"],
                 "additionalProperties": False,
             },
         },
@@ -811,7 +813,7 @@ TASKS_SCHEMA = {
 TASKS_SYSTEM = (
     "Du liest das Transkript einer Besprechung und listest die konkreten Aufgaben "
     "(To-dos), die darin vergeben oder zugesagt werden. Antworte nur mit JSON: "
-    '{"tasks": [{"task", "priority", "mine", "owner", "from", "due", "time"}]}.\n'
+    '{"tasks": [{"task", "priority", "mine", "owner", "from", "due", "due_date", "time"}]}.\n'
     "- task: eine klare, umsetzbare Aufgabe, beginnend mit einem Verb, max. 15 Wörter.\n"
     "- mine: true, wenn der Nutzer ('Ich' im Transkript) die Aufgabe erledigen soll "
     "oder sie zugesagt hat. Ohne Sprechermarkierung: true, wenn sie den Zuhörer betrifft.\n"
@@ -819,11 +821,50 @@ TASKS_SYSTEM = (
     "- priority: 'hoch' = ausdrücklich dringend, wichtig oder mit naher Frist, oder vom "
     "Chef/Kunden klar gefordert; 'mittel' = normale Arbeitsaufgabe; 'niedrig' = "
     "nice to have, optional, 'wenn Zeit ist'.\n"
-    "- due: genannte Frist wörtlich ('bis Freitag'), sonst ''. time: [mm:ss]-Marke der "
-    "Stelle im Transkript, sonst ''.\n"
+    "- due: genannte Frist wörtlich ('bis Freitag'), sonst ''.\n"
+    + "- due_date: dieselbe Frist als Datum YYYY-MM-DD. Relative Angaben rechnest du vom "
+    "Datum der Aufnahme aus um (es steht unten): 'heute', 'morgen', 'bis Freitag' (der "
+    "naechste Freitag), 'naechste Woche' (Freitag der Folgewoche), 'Ende des Monats', "
+    "'in zwei Wochen'. Sagt jemand 'moeglichst heute' oder 'asap', ist es das Datum der "
+    "Aufnahme. Keine Frist genannt: ''.\n"
+    "- time: [mm:ss]-Marke der Stelle im Transkript, sonst ''.\n"
     "Nur echte Aufgaben, keine bloßen Themen oder Feststellungen. Keine Duplikate. "
     "Leere Liste, wenn es keine gibt."
 )
+
+
+WEEKDAYS_DE = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag",
+               "Sonntag")
+
+
+def _date_context(when: datetime, what: str) -> str:
+    return (f"{what} ist vom {WEEKDAYS_DE[when.weekday()]}, {when:%d.%m.%Y} "
+            f"(ISO {when:%Y-%m-%d}). Heute ist {datetime.now():%d.%m.%Y}.")
+
+
+def _norm_due_date(value: Any) -> str:
+    """'2026-12-05' stays, anything unparsable becomes ''."""
+    text = str(value or "").strip()
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", text)
+    if not m:
+        m2 = re.match(r"^(\d{1,2})\.(\d{1,2})\.(\d{4})", text)
+        if not m2:
+            return ""
+        d, mo, y = m2.groups()
+        text = f"{y}-{int(mo):02d}-{int(d):02d}"
+    try:
+        return datetime.strptime(text[:10], "%Y-%m-%d").strftime("%Y-%m-%d")
+    except ValueError:
+        return ""
+
+
+def _recording_date(base: str) -> datetime:
+    meta = _read_json(RECORDINGS_DIR / f"{base}.meta.json", {})
+    try:
+        return datetime.fromisoformat(str(meta.get("created", "")))
+    except ValueError:
+        m = re.match(r"(\d{8})-(\d{6})", base)
+        return datetime.strptime(m.group(0), "%Y%m%d-%H%M%S") if m else datetime.now()
 
 
 def extract_tasks(base: str, cfg: dict[str, Any]) -> dict:
@@ -833,10 +874,11 @@ def extract_tasks(base: str, cfg: dict[str, Any]) -> dict:
     if not txt_path.exists():
         return {"error": "transcript_not_found", "base": base}
     transcript = txt_path.read_text(encoding="utf-8").strip()
+    when = _date_context(_recording_date(base), "Die Aufnahme")
     found: list[dict] = []
     for block in _split_words(transcript, 6000):
         data = llm_chat(cfg, [{"role": "system", "content": TASKS_SYSTEM + _speaker_hint(transcript)},
-                              {"role": "user", "content": f"Transkript:\n{block}"}],
+                              {"role": "user", "content": f"{when}\n\nTranskript:\n{block}"}],
                         temperature=0.2, timeout=300, json_schema=TASKS_SCHEMA)
         items = data.get("tasks", []) if isinstance(data, dict) else data
         for it in items or []:
@@ -844,8 +886,10 @@ def extract_tasks(base: str, cfg: dict[str, Any]) -> dict:
                 found.append(it)
     path = RECORDINGS_DIR / f"{base}.tasks.json"
     old = _read_json(path, {})
-    done_before = {str(t.get("task", "")).strip().lower()
-                   for t in old.get("tasks", []) if t.get("done")}
+    # what Sam did with a task (ticked, noted, talked to the AI, changed the
+    # deadline or the order) survives a re-run
+    kept = {str(t.get("task", "")).strip().lower(): t for t in old.get("tasks", [])
+            if isinstance(t, dict)}
     seen, tasks = set(), []
     for it in found:
         text = str(it.get("task", "")).strip()
@@ -854,16 +898,27 @@ def extract_tasks(base: str, cfg: dict[str, Any]) -> dict:
             continue
         seen.add(key)
         prio = str(it.get("priority", "mittel")).lower()
-        tasks.append({
+        entry = {
             "task": text,
             "priority": prio if prio in ("hoch", "mittel", "niedrig") else "mittel",
             "mine": bool(it.get("mine", True)),
             "owner": str(it.get("owner", "")).strip(),
             "from": str(it.get("from", "")).strip(),
             "due": str(it.get("due", "")).strip(),
+            "due_date": _norm_due_date(it.get("due_date")),
             "time": str(it.get("time", "")).strip(),
-            "done": key in done_before,
-        })
+            "done": False,
+        }
+        before = kept.get(key)
+        if before:
+            for field in ("done", "note", "chat", "order", "confirmed_by"):
+                if field in before:
+                    entry[field] = before[field]
+            if before.get("edited"):
+                for field in ("priority", "due", "due_date"):
+                    entry[field] = before.get(field, entry[field])
+                entry["edited"] = True
+        tasks.append(entry)
     out = {"tasks": tasks, "created": datetime.now().isoformat(timespec="seconds"),
            "provider": str(cfg.get("llm_provider", "ollama"))}
     _write_json(path, out)
@@ -2073,31 +2128,62 @@ def cmd_assistant(args: argparse.Namespace) -> int:
     return 1 if "error" in r else 0
 
 
+_INBOX_TASK = {
+    "type": "object",
+    "properties": {
+        "task": {"type": "string"},
+        "priority": {"type": "string", "enum": ["hoch", "mittel", "niedrig"]},
+        "mine": {"type": "boolean"},
+        "owner": {"type": "string"},
+        "from": {"type": "string"},
+        "due": {"type": "string"},
+        "due_date": {"type": "string"},
+        "order": {"type": "integer"},
+        "existing_id": {"type": "string"},
+    },
+    "required": ["task", "priority", "mine", "owner", "from", "due", "due_date", "order",
+                 "existing_id"],
+    "additionalProperties": False,
+}
+
 INBOX_SCHEMA = {
     "type": "object",
     "properties": {
         "title": {"type": "string"},
         "image_text": {"type": "string"},
-        "tasks": TASKS_SCHEMA["properties"]["tasks"],
+        "summary": {"type": "string"},
+        "tasks": {"type": "array", "items": _INBOX_TASK},
     },
-    "required": ["title", "tasks"],
+    "required": ["title", "image_text", "summary", "tasks"],
+    "additionalProperties": False,
 }
 
 INBOX_SYSTEM = (
-    "Du bekommst eine Arbeitsanweisung, die Sam eingefuegt hat: meist eine E-Mail oder "
-    "Chatnachricht (oft von seinem Chef), als Text und/oder Screenshot. Finde alle "
-    "Aufgaben, die SAM erledigen soll. Antworte nur mit JSON: "
-    '{"title", "image_text", "tasks": [{"task", "priority", "mine", "owner", "from", '
-    '"due", "time"}]}.\n'
+    "Du bekommst eine Arbeitsanweisung, die Sam eingefuegt hat: meist eine E-Mail, "
+    "Chatnachricht oder To-do-Liste (oft von seinem Chef), als Text und/oder Screenshot. "
+    "Dazu bekommst du Sams bereits bekannte offene Aufgaben mit ihrer id. Antworte nur "
+    "mit JSON: {title, image_text, summary, tasks: [{task, priority, mine, owner, from, "
+    "due, due_date, order, existing_id}]}.\n"
     "- title: kurzer Betreff (max. 8 Woerter), z. B. 'Mail Björn: Reports freischalten'.\n"
-    "- image_text: bei einem Bild der erkannte Text (gekuerzt auf das Wesentliche), sonst ''.\n"
-    "- task: klar und umsetzbar, beginnt mit einem Verb, max. 15 Woerter. mine: true fuer "
-    "Sams Aufgaben, false fuer Aufgaben anderer (owner = deren Name). from: Absender.\n"
-    "- priority: 'hoch' = dringend, wichtig, nahe Frist oder vom Chef klar gefordert; "
-    "'mittel' = normale Arbeit; 'niedrig' = optional, 'wenn Zeit ist'.\n"
-    "- due: Frist wie genannt, relative Angaben in ein Datum umrechnen, wenn moeglich "
-    "(z. B. 'bis Freitag 05.12.'), sonst ''. time: ''.\n"
-    "Keine Duplikate, nur echte Aufgaben."
+    "- image_text: bei einem Bild der erkannte Text (auf das Wesentliche gekuerzt), sonst ''.\n"
+    "- summary: 1-2 Saetze fuer Sam: was neu ist, was schon bekannt war, in welcher "
+    "Reihenfolge er vorgehen soll.\n"
+    "- Jede Aufgabe aus der Nachricht genau einmal. task: klar, beginnt mit Verb, max. "
+    "15 Woerter. mine: true fuer Sams Aufgaben, false fuer andere (owner = Name). "
+    "from: Absender.\n"
+    "- existing_id: Ist die Aufgabe schon bekannt (dieselbe Sache, auch anders formuliert), "
+    "die id der bekannten Aufgabe, sonst ''. Lieber zuordnen als doppelt anlegen, aber "
+    "nur bei wirklich derselben Sache.\n"
+    "- order: Reihenfolge, in der Sam die Aufgaben dieser Nachricht erledigen soll (1 = "
+    "zuerst). Gibt die Nachricht eine vor (Nummerierung, 'zuerst', 'danach', 'am "
+    "wichtigsten'), uebernimm sie; sonst leite eine sinnvolle ab (Fristen, Abhaengigkeiten, "
+    "was der Absender betont). Aufgaben anderer: 0.\n"
+    "- priority: 'hoch' = dringend, nahe Frist, vom Chef klar gefordert oder ganz vorne "
+    "in der Reihenfolge; 'mittel' = normal; 'niedrig' = optional.\n"
+    "- due: Frist wie genannt, sonst ''. due_date: als YYYY-MM-DD, relative Angaben vom "
+    "Datum der Nachricht aus umrechnen ('bis Freitag' = naechster Freitag, 'naechste "
+    "Woche' = Freitag der Folgewoche, 'asap'/'heute' = Datum der Nachricht), sonst ''. "
+    "Hat eine bekannte Aufgabe noch keine Frist und die Nachricht nennt eine, setze sie."
 )
 
 
@@ -2119,35 +2205,63 @@ def inbox_add(text: str, image: str | None, cfg: dict[str, Any] | None = None) -
         dest = memory.INBOX_DIR / image_name
         _sh.copy2(src, dest)
         files.append(dest)
-    weekday = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag",
-               "Sonntag")[now.weekday()]
+    known = memory.open_tasks(limit=80)
+    known_txt = "\n".join(
+        f"[{t['id']}] {t['task']}"
+        + (f" (von {t['from']})" if t.get("from") else "")
+        + (f" (Frist {t['due_date'] or t['due']})" if t.get("due_date") or t.get("due") else "")
+        + f" - aus {t['source_title']}" for t in known) or "(keine)"
     background = _memory_context(text or "E-Mail Chef Aufgabe", passages=2)
-    user = (f"Heute ist {weekday}, der {now:%d.%m.%Y}.{background}\n\n"
-            f"Eingefuegter Text:\n{text or '(nur Bild)'}")
+    user = (f"{_date_context(now, 'Die Nachricht')}{background}\n\n"
+            f"Bekannte offene Aufgaben:\n{known_txt}\n\n"
+            f"Eingefuegte Nachricht:\n{text or '(nur Bild)'}")
     data = llm_chat(cfg, [{"role": "system", "content": INBOX_SYSTEM},
                           {"role": "user", "content": user}],
                     temperature=0.2, timeout=600, json_schema=INBOX_SCHEMA,
                     files=files or None)
     data = data if isinstance(data, dict) else {}
-    tasks = []
+    title = str(data.get("title") or "Nachricht").strip()[:80]
+    known_ids = {t["id"] for t in known}
+    tasks, listing, updated = [], [], 0
     for it in data.get("tasks", []) or []:
         if not isinstance(it, dict) or not str(it.get("task", "")).strip():
             continue
         prio = str(it.get("priority", "mittel")).lower()
-        tasks.append({"task": str(it["task"]).strip(),
-                      "priority": prio if prio in ("hoch", "mittel", "niedrig") else "mittel",
-                      "mine": bool(it.get("mine", True)),
-                      "owner": str(it.get("owner", "")).strip(),
-                      "from": str(it.get("from", "")).strip(),
-                      "due": str(it.get("due", "")).strip(), "time": "", "done": False})
-    item = {"id": item_id, "created": now.isoformat(timespec="seconds"),
-            "title": str(data.get("title") or "Nachricht").strip()[:80],
+        prio = prio if prio in ("hoch", "mittel", "niedrig") else "mittel"
+        order = int(it.get("order") or 0)
+        due, due_date = str(it.get("due", "")).strip(), _norm_due_date(it.get("due_date"))
+        ex = str(it.get("existing_id", "")).strip()
+        if ex in known_ids:
+            changes = {"order": order or None, "confirmed_by": f"{item_id}:{title}"}
+            if due_date:
+                changes.update(due=due, due_date=due_date)
+            if prio == "hoch":
+                changes["priority"] = "hoch"
+            done_text = memory.update_task(ex, changes)
+            if done_text:
+                updated += 1
+                listing.append({"task": done_text, "status": "bekannt", "order": order,
+                                "due_date": due_date, "id": ex})
+                continue
+        entry = {"task": str(it["task"]).strip(), "priority": prio,
+                 "mine": bool(it.get("mine", True)),
+                 "owner": str(it.get("owner", "")).strip(),
+                 "from": str(it.get("from", "")).strip(),
+                 "due": due, "due_date": due_date, "order": order or None,
+                 "time": "", "done": False}
+        tasks.append(entry)
+        listing.append({"task": entry["task"], "status": "neu", "order": order,
+                        "due_date": due_date})
+    listing.sort(key=lambda x: (x["order"] or 999))
+    item = {"id": item_id, "created": now.isoformat(timespec="seconds"), "title": title,
             "text": text, "image": image_name,
             "image_text": str(data.get("image_text", "")).strip(),
-            "tasks": tasks, "provider": str(cfg.get("llm_provider", "ollama"))}
+            "summary": str(data.get("summary", "")).strip(),
+            "tasks": tasks, "list": listing, "provider": str(cfg.get("llm_provider", "ollama"))}
     _write_json(memory.INBOX_DIR / f"{item_id}.json", item)
-    return {"id": item_id, "title": item["title"], "tasks": len(tasks),
-            "mine": sum(1 for t in tasks if t["mine"])}
+    return {"id": item_id, "title": title, "tasks": len(tasks),
+            "mine": sum(1 for t in tasks if t["mine"]), "updated": updated,
+            "summary": item["summary"], "list": listing}
 
 
 def cmd_inbox_add(args: argparse.Namespace) -> int:

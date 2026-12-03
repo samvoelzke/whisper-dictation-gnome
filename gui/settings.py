@@ -721,6 +721,14 @@ def install_app_css() -> None:
                                       alpha(#9141ac, 0.05));
           border-left: 1px solid alpha(@borders, 0.5);
         }
+        .order-badge {
+          padding: 2px 8px;
+          border-radius: 9999px;
+          font-size: 0.8em;
+          font-weight: 700;
+          color: @accent_color;
+          background: alpha(@accent_bg_color, 0.12);
+        }
         .task-excerpt {
           padding: 10px 12px;
           border-radius: 12px;
@@ -5184,8 +5192,8 @@ class RecorderView(Gtk.Box):
             bits.append(f"von {task['from']}")
         if not task.get("mine", True) and task.get("owner"):
             bits.append(f"macht {task['owner']}")
-        if task.get("due"):
-            bits.append(str(task["due"]))
+        if task.get("due") or task.get("due_date"):
+            bits.append(due_info(task)[0])
         if task.get("time"):
             bits.append(str(task["time"]).strip("[]"))
         if bits:
@@ -5729,7 +5737,23 @@ def open_inbox_item(parent: Gtk.Widget, ref: str) -> None:
             lbl.add_css_class("ai-text")
             box.append(lbl)
             break
-    tasks = data.get("tasks", [])
+    if str(data.get("summary", "")).strip():
+        summ = Gtk.Label(label=str(data["summary"]).strip(), xalign=0, wrap=True)
+        summ.add_css_class("ai-card")
+        box.append(summ)
+    listing = data.get("list") or []
+    if listing:
+        h = Gtk.Label(label="Reihenfolge", xalign=0)
+        h.add_css_class("ov-title")
+        box.append(h)
+        for n, entry in enumerate(listing, 1):
+            due = due_info(entry)[0]
+            line = Gtk.Label(label=f"{entry.get('order') or n}. {entry.get('task', '')}"
+                             + (f"  ·  {due}" if due else "")
+                             + ("  ·  war schon bekannt" if entry.get("status") == "bekannt"
+                                else "  ·  neu"), xalign=0, wrap=True)
+            box.append(line)
+    tasks = [] if listing else data.get("tasks", [])
     if tasks:
         h = Gtk.Label(label="Erkannte Aufgaben", xalign=0)
         h.add_css_class("ov-title")
@@ -5909,6 +5933,10 @@ def open_task_dialog(parent: Gtk.Widget, item: dict, *, on_changed, open_cb,
         src_bits.append(f"von {task['from']}")
     if not task.get("mine", True) and task.get("owner"):
         src_bits.append(f"macht {task['owner']}")
+    if task.get("due_date") or task.get("due"):
+        src_bits.append(due_info(task)[0])
+    if task.get("order"):
+        src_bits.append(f"Reihenfolge #{task['order']}")
     meta_row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
     meta_row.add_css_class("task-source")
     meta = Gtk.Label(label=" · ".join(src_bits), xalign=0, wrap=True, hexpand=True)
@@ -5959,8 +5987,14 @@ def open_task_dialog(parent: Gtk.Widget, item: dict, *, on_changed, open_cb,
     keys = [k for k, _l in PRIO_LABELS]
     prio_row.set_selected(keys.index(task.get("priority")) if task.get("priority") in keys else 1)
     group.add(prio_row)
-    due_row = Adw.EntryRow(title="Frist")
-    due_row.set_text(str(task.get("due", "")))
+    due_row = Adw.EntryRow(title="Frist (z. B. 05.12.2026)")
+    due_text = str(task.get("due", ""))
+    if task.get("due_date"):
+        iso = str(task["due_date"])
+        nice = f"{iso[8:10]}.{iso[5:7]}.{iso[0:4]}"
+        due_text = nice if not due_text else (due_text if nice in due_text
+                                              else f"{due_text} ({nice})")
+    due_row.set_text(due_text)
     group.add(due_row)
     note_row = Adw.EntryRow(title="Notiz")
     note_row.set_text(str(task.get("note", "")))
@@ -5980,6 +6014,10 @@ def open_task_dialog(parent: Gtk.Widget, item: dict, *, on_changed, open_cb,
             if str(task.get(key, "")) != val:
                 task[key] = val
                 changed = True
+                if key in ("priority", "due"):
+                    task["edited"] = True  # a re-run of the AI keeps this
+                if key == "due":
+                    task["due_date"] = parse_due(val)
         if changed:
             save()
     for row in (text_row, due_row, note_row):
@@ -6151,6 +6189,209 @@ def open_task_dialog(parent: Gtk.Widget, item: dict, *, on_changed, open_cb,
         ai_scroller.get_vadjustment().get_upper()), False)[1])
 
 
+def paste_result_text(r: dict) -> str:
+    new, upd = int(r.get("mine", 0)), int(r.get("updated", 0))
+    bits = []
+    if new:
+        bits.append(f"{new} neue Aufgabe{'n' if new != 1 else ''}")
+    if upd:
+        bits.append(f"{upd} bekannte aktualisiert")
+    return (", ".join(bits) or "Keine Aufgaben gefunden") + f" · „{r.get('title', '')}“ ✓"
+
+
+def due_info(task: dict) -> tuple[str, str]:
+    """('fällig Fr. 05.12.', tone) from due_date; tone: over|today|soon|''."""
+    import datetime as _dt
+    d = str(task.get("due_date") or "")
+    if not d:
+        return (str(task.get("due") or ""), "")
+    try:
+        day = _dt.date.fromisoformat(d[:10])
+    except ValueError:
+        return (str(task.get("due") or ""), "")
+    delta = (day - _dt.date.today()).days
+    short = f"{GERMAN_WEEKDAYS[day.weekday()][:2]}. {day.day:02d}.{day.month:02d}."
+    if delta < 0:
+        return (f"überfällig seit {short}", "over")
+    if delta == 0:
+        return ("heute fällig", "today")
+    if delta == 1:
+        return ("morgen fällig", "soon")
+    if delta < 7:
+        return (f"fällig {GERMAN_WEEKDAYS[day.weekday()]}", "soon")
+    return (f"fällig {short}", "")
+
+
+def due_markup(task: dict) -> str:
+    label, tone = due_info(task)
+    if not label:
+        return ""
+    color = {"over": "#e01b24", "today": "#c64600"}.get(tone)
+    esc = GLib.markup_escape_text(label)
+    return f'<span foreground="{color}" weight="bold">{esc}</span>' if color else esc
+
+
+def parse_due(text: str) -> str:
+    """'05.12.2026', '5.12.', '2026-12-05' → ISO date, else ''."""
+    import datetime as _dt
+    t = text.strip()
+    m = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})", t)
+    if m:
+        y, mo, d = map(int, m.groups())
+    else:
+        m = re.search(r"(\d{1,2})\.(\d{1,2})\.(\d{2,4})?", t)
+        if not m:
+            return ""
+        d, mo = int(m.group(1)), int(m.group(2))
+        y = int(m.group(3)) if m.group(3) else _dt.date.today().year
+        if y < 100:
+            y += 2000
+    try:
+        return _dt.date(y, mo, d).isoformat()
+    except ValueError:
+        return ""
+
+
+def open_paste_dialog(parent: Gtk.Widget, on_done, paste_now: bool = False) -> None:
+    """Paste a mail, chat message or to-do list (text or screenshot). The AI
+    matches it against the known tasks, adds new ones, updates deadlines and
+    the order of the known ones, and calls on_done(result)."""
+    cfg = load_config()
+    claude = str(cfg.get("llm_provider", "ollama")) == "claude"
+    dlg = Adw.Dialog(title="Mail oder To-do-Liste einfügen", content_width=640,
+                     content_height=600)
+    tb = Adw.ToolbarView()
+    tb.add_top_bar(Adw.HeaderBar())
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=6,
+                  margin_bottom=18, margin_start=20, margin_end=20)
+    hint = Gtk.Label(
+        label=("Füge eine E-Mail oder Nachricht ein: Text oder Screenshot (Strg+V). "
+               "Die KI gleicht sie mit deinen Aufgaben ab: Neues kommt dazu, Bekanntes "
+                   "bekommt Frist und Reihenfolge.")
+        if claude else
+        ("Füge den Text einer E-Mail oder Nachricht ein (Strg+V). Die KI sortiert "
+         "heraus, was du tun sollst. Screenshots kann nur Claude lesen "
+         "(Einstellungen → KI-Anbieter)."),
+        xalign=0, wrap=True)
+    hint.add_css_class("dimmed")
+    box.append(hint)
+    state = {"image": ""}
+    pic_box = Gtk.Overlay(visible=False)
+    pic = Gtk.Picture()
+    pic.set_can_shrink(True)
+    pic.set_content_fit(Gtk.ContentFit.CONTAIN)
+    pic.set_size_request(-1, 220)
+    pic.add_css_class("card")
+    pic_box.set_child(pic)
+    drop_img = Gtk.Button(icon_name="window-close-symbolic", halign=Gtk.Align.END,
+                          valign=Gtk.Align.START, margin_top=6, margin_end=6)
+    drop_img.add_css_class("circular")
+    drop_img.add_css_class("osd")
+    drop_img.set_tooltip_text("Bild entfernen")
+    pic_box.add_overlay(drop_img)
+    box.append(pic_box)
+    sc = Gtk.ScrolledWindow(vexpand=True, min_content_height=180)
+    tv = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, top_margin=10, bottom_margin=10,
+                      left_margin=12, right_margin=12)
+    tv.add_css_class("card")
+    sc.set_child(tv)
+    box.append(sc)
+    run = Gtk.Button(label="Aufgaben herausholen", halign=Gtk.Align.END)
+    run.add_css_class("pill")
+    run.add_css_class("suggested-action")
+    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+    status = Gtk.Label(label="", xalign=0, hexpand=True)
+    status.add_css_class("dimmed")
+    row.append(status)
+    row.append(run)
+    box.append(row)
+    tb.set_content(box)
+    dlg.set_child(tb)
+
+    def set_image(path: str) -> None:
+        state["image"] = path
+        pic_box.set_visible(bool(path))
+        if path:
+            pic.set_filename(path)
+
+    def clear_image(*_a):
+        set_image("")
+    drop_img.connect("clicked", clear_image)
+
+    def paste_image() -> bool:
+        clip = parent.get_clipboard()
+        formats = clip.get_formats()
+        if not formats.contain_gtype(Gdk.Texture):
+            return False
+        if not claude:
+            status.set_label("Screenshots liest nur Claude. Bitte den Text einfügen.")
+            return True
+
+        def got(cb, res):
+            try:
+                tex = cb.read_texture_finish(res)
+            except Exception as exc:
+                status.set_label(f"Bild nicht lesbar: {exc}")
+                return
+            path = os.path.join(tempfile.gettempdir(),
+                                f"whisper-paste-{int(time.time())}.png")
+            tex.save_to_png(path)
+            set_image(path)
+            status.set_label("Screenshot übernommen.")
+        clip.read_texture_async(None, got)
+        return True
+
+    def on_key(_c, keyval, _code, st) -> bool:
+        if keyval in (Gdk.KEY_v, Gdk.KEY_V) and st & Gdk.ModifierType.CONTROL_MASK:
+            return paste_image()  # text falls through to the TextView
+        return False
+    keys = Gtk.EventControllerKey()
+    keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+    keys.connect("key-pressed", on_key)
+    dlg.add_controller(keys)
+
+    def go(*_a):
+        buf = tv.get_buffer()
+        text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False).strip()
+        if not text and not state["image"]:
+            status.set_label("Erst Text oder Screenshot einfügen.")
+            return
+        run.set_sensitive(False)
+        status.set_label("Die KI liest die Nachricht …")
+        tmp = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False,
+                                          encoding="utf-8")
+        tmp.write(text)
+        tmp.close()
+        args = ["inbox-add", "--text-file", tmp.name]
+        if state["image"]:
+            args += ["--image", state["image"]]
+
+        def work():
+            r = recorder_call(*args, timeout=900)
+            try:
+                os.unlink(tmp.name)
+            except OSError:
+                pass
+            GLib.idle_add(done, r)
+
+        def done(r):
+            if "error" in r:
+                status.set_label(f"Fehler: {r['error']}")
+                run.set_sensitive(True)
+                return False
+            dlg.force_close()
+            on_done(r)
+            return False
+        threading.Thread(target=work, daemon=True).start()
+    run.connect("clicked", go)
+    dlg.present(parent.get_root())
+    if paste_now:
+        if not paste_image():
+            tv.get_buffer().paste_clipboard(parent.get_clipboard(), None, True)
+    tv.grab_focus()
+
+
+
 class TasksView(Gtk.Box):
     """Everything you have to do, from recordings, pasted mails and your own
     list, most important first. Ctrl+V on this page pastes a mail or a
@@ -6249,142 +6490,11 @@ class TasksView(Gtk.Box):
         return False
 
     def open_paste_dialog(self, paste_now: bool = False) -> None:
-        cfg = load_config()
-        claude = str(cfg.get("llm_provider", "ollama")) == "claude"
-        dlg = Adw.Dialog(title="Arbeitsanweisung einfügen", content_width=640,
-                         content_height=600)
-        tb = Adw.ToolbarView()
-        tb.add_top_bar(Adw.HeaderBar())
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=6,
-                      margin_bottom=18, margin_start=20, margin_end=20)
-        hint = Gtk.Label(
-            label=("Füge eine E-Mail oder Nachricht ein: Text oder Screenshot (Strg+V). "
-                   "Die KI sortiert heraus, was du tun sollst, und merkt sich den Inhalt.")
-            if claude else
-            ("Füge den Text einer E-Mail oder Nachricht ein (Strg+V). Die KI sortiert "
-             "heraus, was du tun sollst. Screenshots kann nur Claude lesen "
-             "(Einstellungen → KI-Anbieter)."),
-            xalign=0, wrap=True)
-        hint.add_css_class("dimmed")
-        box.append(hint)
-        state = {"image": ""}
-        pic_box = Gtk.Overlay(visible=False)
-        pic = Gtk.Picture()
-        pic.set_can_shrink(True)
-        pic.set_content_fit(Gtk.ContentFit.CONTAIN)
-        pic.set_size_request(-1, 220)
-        pic.add_css_class("card")
-        pic_box.set_child(pic)
-        drop_img = Gtk.Button(icon_name="window-close-symbolic", halign=Gtk.Align.END,
-                              valign=Gtk.Align.START, margin_top=6, margin_end=6)
-        drop_img.add_css_class("circular")
-        drop_img.add_css_class("osd")
-        drop_img.set_tooltip_text("Bild entfernen")
-        pic_box.add_overlay(drop_img)
-        box.append(pic_box)
-        sc = Gtk.ScrolledWindow(vexpand=True, min_content_height=180)
-        tv = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, top_margin=10, bottom_margin=10,
-                          left_margin=12, right_margin=12)
-        tv.add_css_class("card")
-        sc.set_child(tv)
-        box.append(sc)
-        run = Gtk.Button(label="Aufgaben herausholen", halign=Gtk.Align.END)
-        run.add_css_class("pill")
-        run.add_css_class("suggested-action")
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        status = Gtk.Label(label="", xalign=0, hexpand=True)
-        status.add_css_class("dimmed")
-        row.append(status)
-        row.append(run)
-        box.append(row)
-        tb.set_content(box)
-        dlg.set_child(tb)
-
-        def set_image(path: str) -> None:
-            state["image"] = path
-            pic_box.set_visible(bool(path))
-            if path:
-                pic.set_filename(path)
-
-        def clear_image(*_a):
-            set_image("")
-        drop_img.connect("clicked", clear_image)
-
-        def paste_image() -> bool:
-            clip = self.get_clipboard()
-            formats = clip.get_formats()
-            if not formats.contain_gtype(Gdk.Texture):
-                return False
-            if not claude:
-                status.set_label("Screenshots liest nur Claude. Bitte den Text einfügen.")
-                return True
-
-            def got(cb, res):
-                try:
-                    tex = cb.read_texture_finish(res)
-                except Exception as exc:
-                    status.set_label(f"Bild nicht lesbar: {exc}")
-                    return
-                path = os.path.join(tempfile.gettempdir(),
-                                    f"whisper-paste-{int(time.time())}.png")
-                tex.save_to_png(path)
-                set_image(path)
-                status.set_label("Screenshot übernommen.")
-            clip.read_texture_async(None, got)
-            return True
-
-        def on_key(_c, keyval, _code, st) -> bool:
-            if keyval in (Gdk.KEY_v, Gdk.KEY_V) and st & Gdk.ModifierType.CONTROL_MASK:
-                return paste_image()  # text falls through to the TextView
-            return False
-        keys = Gtk.EventControllerKey()
-        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-        keys.connect("key-pressed", on_key)
-        dlg.add_controller(keys)
-
-        def go(*_a):
-            buf = tv.get_buffer()
-            text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False).strip()
-            if not text and not state["image"]:
-                status.set_label("Erst Text oder Screenshot einfügen.")
-                return
-            run.set_sensitive(False)
-            status.set_label("Die KI liest die Nachricht …")
-            tmp = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False,
-                                              encoding="utf-8")
-            tmp.write(text)
-            tmp.close()
-            args = ["inbox-add", "--text-file", tmp.name]
-            if state["image"]:
-                args += ["--image", state["image"]]
-
-            def work():
-                r = recorder_call(*args, timeout=900)
-                try:
-                    os.unlink(tmp.name)
-                except OSError:
-                    pass
-                GLib.idle_add(done, r)
-
-            def done(r):
-                if "error" in r:
-                    status.set_label(f"Fehler: {r['error']}")
-                    run.set_sensitive(True)
-                    return False
-                n = int(r.get("mine", 0))
-                self._toast(f"{n} Aufgabe{'n' if n != 1 else ''} aus „{r.get('title', '')}“ "
-                            "übernommen ✓")
-                dlg.force_close()
-                self.refresh()
-                self._changed_cb()
-                return False
-            threading.Thread(target=work, daemon=True).start()
-        run.connect("clicked", go)
-        dlg.present(self.get_root())
-        if paste_now:
-            if not paste_image():
-                tv.get_buffer().paste_clipboard(self.get_clipboard(), None, True)
-        tv.grab_focus()
+        def done(r: dict) -> None:
+            self._toast(paste_result_text(r))
+            self.refresh()
+            self._changed_cb()
+        open_paste_dialog(self, done, paste_now=paste_now)
 
     # ── list ────────────────────────────────────────────────────────────────
     def refresh(self) -> None:
@@ -6402,8 +6512,22 @@ class TasksView(Gtk.Box):
             f"{len(open_items)} offen · aus {n_src} Quelle{'n' if n_src != 1 else ''}"
             if open_items else ("Alles erledigt" if items else
                                 "Eigene Aufgaben eintippen oder eine Mail einfügen"))
+        import datetime as _dt
+        soon = (_dt.date.today() + _dt.timedelta(days=7)).isoformat()
+        due_soon = [t for t in open_items if t["task"].get("due_date")
+                    and str(t["task"]["due_date"]) <= soon]
+        due_soon.sort(key=lambda t: (str(t["task"]["due_date"]), t["task"].get("order") or 999))
+        if due_soon:
+            self._body.append(self._section("Bald fällig", "prio-due", due_soon))
+        rest = [t for t in open_items if t not in due_soon]
+
+        def order_key(t):
+            task = t["task"]
+            return (task.get("order") or 999, str(task.get("due_date") or "9999"),
+                    "" if not t["created"] else "".join(chr(255 - ord(c)) for c in t["created"]))
         for prio, label, tone in self.PRIOS:
-            group = [t for t in open_items if (t["task"].get("priority") or "mittel") == prio]
+            group = [t for t in rest if (t["task"].get("priority") or "mittel") == prio]
+            group.sort(key=order_key)
             if group:
                 self._body.append(self._section(label, tone, group))
         if self._show_done.get_active() and done_items:
@@ -6412,7 +6536,9 @@ class TasksView(Gtk.Box):
     def _section(self, label: str, tone: str, items: list) -> Gtk.Widget:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        if tone != "prio-none":
+        if tone == "prio-due":
+            head.append(Gtk.Image(icon_name="alarm-symbolic"))
+        elif tone != "prio-none":
             dot = Gtk.Label(label="●")
             dot.add_css_class(tone)
             head.append(dot)
@@ -6436,12 +6562,19 @@ class TasksView(Gtk.Box):
         row.set_tooltip_text("Details und KI zu dieser Aufgabe")
         row.connect("activated", lambda *_: self._details(item))
         icon = {"inbox": "✉ ", "manual": ""}.get(item["source"], "")
-        bits = [icon + item["title"]] if item["source"] != "manual" else ["Eigene Aufgabe"]
+        bits = [GLib.markup_escape_text(icon + item["title"]) if item["source"] != "manual"
+                else "Eigene Aufgabe"]
         if task.get("from"):
-            bits.append(f"von {task['from']}")
-        if task.get("due"):
-            bits.append(str(task["due"]))
-        row.set_subtitle(GLib.markup_escape_text(" · ".join(bits)))
+            bits.append(GLib.markup_escape_text(f"von {task['from']}"))
+        due = due_markup(task)
+        if due:
+            bits.append(due)
+        row.set_subtitle(" · ".join(bits))
+        if task.get("order") and not task.get("done"):
+            badge = Gtk.Label(label=f"#{task['order']}", valign=Gtk.Align.CENTER)
+            badge.add_css_class("order-badge")
+            badge.set_tooltip_text("Reihenfolge laut Auftraggeber")
+            row.add_suffix(badge)
         check = Gtk.CheckButton(active=bool(task.get("done")), valign=Gtk.Align.CENTER)
         check.set_tooltip_text("Erledigt")
         check.connect("toggled", lambda c: self._toggle(item, c.get_active()))
@@ -6523,10 +6656,11 @@ class AssistantView(Gtk.Box):
                    "Welche Fristen laufen bald ab?",
                    "Fasse die letzten Meetings zusammen")
 
-    def __init__(self, open_cb, toast_cb) -> None:
+    def __init__(self, open_cb, toast_cb, changed_cb=None) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self._open_cb = open_cb
         self._toast = toast_cb
+        self._changed_cb = changed_cb
         self._busy = False
         self._loaded = False
         self._scroller = Gtk.ScrolledWindow(vexpand=True)
@@ -6578,6 +6712,23 @@ class AssistantView(Gtk.Box):
         self._entry.set_placeholder_text("Frag etwas über alle Aufnahmen, Mails und Aufgaben …")
         self._entry.connect("activate", lambda *_: self.ask())
         comp.append(self._entry)
+        keys = Gtk.EventControllerKey()
+        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+
+        def on_key(_c, keyval, _code, st) -> bool:
+            if keyval in (Gdk.KEY_v, Gdk.KEY_V) and st & Gdk.ModifierType.CONTROL_MASK \
+                    and self.get_clipboard().get_formats().contain_gtype(Gdk.Texture):
+                self._paste(paste_now=True)
+                return True
+            return False
+        keys.connect("key-pressed", on_key)
+        self.add_controller(keys)
+        paste = Gtk.Button(icon_name="edit-paste-symbolic", valign=Gtk.Align.CENTER)
+        paste.add_css_class("flat")
+        paste.add_css_class("circular")
+        paste.set_tooltip_text("Mail oder To-do-Liste einfügen (Text oder Screenshot)")
+        paste.connect("clicked", lambda *_: self._paste())
+        comp.append(paste)
         mic = Gtk.Button(icon_name="audio-input-microphone-symbolic", valign=Gtk.Align.CENTER)
         mic.add_css_class("flat")
         mic.add_css_class("circular")
@@ -6649,7 +6800,7 @@ class AssistantView(Gtk.Box):
                 label = f"▶ {s // 60:02d}:{s % 60:02d} · {label}"
             elif src.get("kind") == "inbox":
                 label = f"✉ {label}"
-            b = Gtk.Button(label=f"{src.get('n', '')}  {label}")
+            b = Gtk.Button(label=f"{src.get('n', '')}  {label}".strip())
             b.add_css_class("ai-chip")
             b.set_tooltip_text("Quelle öffnen")
             b.connect("clicked", lambda _b, x=src: self._open_source(x))
@@ -6661,6 +6812,34 @@ class AssistantView(Gtk.Box):
         copy.connect("clicked", lambda *_: self.get_clipboard().set(answer))
         wrap.append(copy)
         col.append(wrap)
+
+    def _paste(self, paste_now: bool = False) -> None:
+        def done(r: dict) -> None:
+            lines = [str(r.get("summary") or paste_result_text(r))]
+            for n, entry in enumerate(r.get("list") or [], 1):
+                due = due_info(entry)[0]
+                lines.append(f"{entry.get('order') or n}. {entry.get('task', '')}"
+                             + (f" ({due})" if due else "")
+                             + (" · war schon da" if entry.get("status") == "bekannt" else " · neu"))
+            lbl, col = self._item(f"✉ {r.get('title', 'Nachricht')}")
+            self._fill(col, lbl, {"a": "\n".join(lines),
+                                  "sources": [{"n": "", "kind": "inbox", "ref": r.get("id"),
+                                               "title": r.get("title", "")}]})
+            entry = {"q": f"✉ {r.get('title', '')}", "a": "\n".join(lines),
+                     "sources": [{"n": "", "kind": "inbox", "ref": r.get("id"),
+                                  "title": r.get("title", "")}],
+                     "at": datetime.now().isoformat(timespec="seconds")}
+            hist = _read_json_file(ASSISTANT_CHAT, [])
+            hist = hist if isinstance(hist, list) else []
+            hist.append(entry)
+            try:
+                atomic_write(ASSISTANT_CHAT, json.dumps(hist[-500:], ensure_ascii=False, indent=2))
+            except Exception:
+                pass
+            if self._changed_cb:
+                self._changed_cb()
+            GLib.timeout_add(150, self._scroll_end)
+        open_paste_dialog(self, done, paste_now=paste_now)
 
     def _open_source(self, src: dict) -> None:
         if src.get("kind") == "recording" and src.get("ref"):
@@ -7933,7 +8112,8 @@ class SettingsWindow(Adw.ApplicationWindow):
 
         # ── Assistent (Gedächtnis über alles) ────────────────────────────────
         self.assistant_view = AssistantView(open_cb=self._open_recording,
-                                            toast_cb=self._toast)
+                                            toast_cb=self._toast,
+                                            changed_cb=self._update_tasks_count)
         self.stack.add_titled_with_icon(
             self.assistant_view, "assistent", "Assistent", "starred-symbolic")
 
