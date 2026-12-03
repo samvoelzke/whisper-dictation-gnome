@@ -28,7 +28,10 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:  # annotations only; numpy itself is imported lazily
+    import numpy as np
 
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 
@@ -38,10 +41,11 @@ os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 # (numpy alone is ~160 ms). common.py is import-cheap (stdlib only).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import CACHE_DIR, RECORDINGS_DIR, load_config, ollama_chat
+from common import CACHE_DIR, RECORDINGS_DIR, llm_chat, load_config
 
 STATE_FILE = CACHE_DIR / "recorder-state.json"
 CHUNK_SECONDS = 300  # 5-minute transcription chunks
+SEGMENTS_SUFFIX = ".segments.jsonl"  # raw Whisper segments (absolute times)
 SAMPLE_RATE = 16000  # Whisper expects 16 kHz mono
 
 
@@ -410,6 +414,8 @@ def cmd_rename(args: argparse.Namespace) -> int:
         return 1
     meta = _read_json(meta_path, {})
     meta["title"] = (args.title or "").strip() or meta.get("title", args.base)
+    # A title the user typed is never overwritten by auto-organize.
+    meta["title_source"] = "user"
     _write_json(meta_path, meta)
     print(json.dumps({"base": args.base, "title": meta["title"]}))
     return 0
@@ -426,6 +432,10 @@ class _Backend:
         self.kind = ""
         self.ov_pipe = None
         self.fw_model = None
+        # Word timings of the last transcribe_segments() call, one list per
+        # segment ([(start, end, word), ...]) or None when the backend has
+        # none. Lets diarization split a segment that spans two speakers.
+        self.last_words: list | None = None
         self._load()
 
     def _load(self) -> None:
@@ -477,6 +487,7 @@ class _Backend:
             # ("Thank you for watching.") — only bias when the language
             # is set explicitly.
             prompt, hotwords = None, None
+        self.last_words = None
         if self.kind == "openvino":
             kwargs: dict[str, Any] = {"task": "transcribe"}
             if language:
@@ -502,7 +513,12 @@ class _Backend:
             beam_size=int(self.cfg.get("beam_size", 5)),
             condition_on_previous_text=False,
             vad_filter=bool(self.cfg.get("vad_filter", True)),
+            word_timestamps=True,
         )
+        segments = list(segments)
+        self.last_words = [
+            [(float(w.start), float(w.end), str(w.word)) for w in (s.words or [])]
+            for s in segments]
         return [(float(s.start), float(s.end), str(s.text)) for s in segments]
 
 
@@ -662,9 +678,9 @@ def _maybe_auto_note(base: str, cfg: dict[str, Any], duration: float) -> None:
         return
     if len(_strip_markers(txt_path.read_text(encoding="utf-8")).split()) < 40:
         return  # too short for a useful note
-    kind = _classify_kind(base, cfg, duration)
     meta_path = RECORDINGS_DIR / f"{base}.meta.json"
     meta = _read_json(meta_path, {})
+    kind = meta.get("kind") if meta.get("kind") in KIND_NOTES else _classify_kind(base, cfg, duration)
     meta["kind"] = kind
     _write_json(meta_path, meta)
     label, focus = KIND_NOTES[kind]
@@ -674,6 +690,272 @@ def _maybe_auto_note(base: str, cfg: dict[str, Any], duration: float) -> None:
                                          quiet=True))
     except Exception as exc:  # noqa: BLE001 — best effort
         print(f"[recorder] auto-note failed: {exc}", file=sys.stderr, flush=True)
+
+
+ORGANIZE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "kind": {"type": "string", "enum": ["meeting", "vorlesung", "memo"]},
+        "title": {"type": "string"},
+        "folder": {"type": "string"},
+    },
+    "required": ["kind", "title", "folder"],
+    "additionalProperties": False,
+}
+
+
+def _known_folders() -> list[str]:
+    folders = set()
+    for meta_path in RECORDINGS_DIR.glob("*.meta.json"):
+        f = normalize_folder(_read_json(meta_path, {}).get("folder", ""))
+        if f:
+            folders.add(f)
+    try:
+        folders |= {normalize_folder(f) for f in load_config().get("recorder_folders", [])}
+    except Exception:  # noqa: BLE001
+        pass
+    folders.discard("")
+    return sorted(folders, key=str.casefold)
+
+
+def organize_recording(base: str, cfg: dict[str, Any], force: bool = False) -> dict:
+    """One AI call that files a recording: kind (meeting/vorlesung/memo), a
+    short title and a folder. Keeps a title the user typed and a folder the
+    user picked. Returns what changed."""
+    meta_path = RECORDINGS_DIR / f"{base}.meta.json"
+    txt_path = RECORDINGS_DIR / f"{base}.txt"
+    meta = _read_json(meta_path, {})
+    if not meta or not txt_path.exists():
+        return {"base": base, "skipped": "no_transcript"}
+    transcript = txt_path.read_text(encoding="utf-8")
+    words = _strip_markers(transcript).split()
+    if len(words) < 15:
+        return {"base": base, "skipped": "too_short"}
+    duration = float(meta.get("duration_seconds", 0) or 0)
+    speakers = _speaker_names(transcript)
+    # Beginning + middle + end: titles need the topic, kind needs the shape.
+    paras = [p.strip() for p in transcript.split("\n\n") if p.strip()]
+    if len(paras) > 60:
+        paras = paras[:30] + ["[…]"] + paras[len(paras) // 2: len(paras) // 2 + 15] \
+            + ["[…]"] + paras[-15:]
+    excerpt = "\n".join(p[:300] for p in paras)[:9000]
+    folders = _known_folders()
+    folder_hint = ("Vorhandene Ordner (Unterordner mit /): " + "; ".join(folders)
+                   if folders else "Es gibt noch keine Ordner.")
+    system = (
+        "Du ordnest Audio-Aufnahmen ein. Antworte nur mit JSON: "
+        '{"kind": "meeting|vorlesung|memo", "title": "...", "folder": "..."}.\n'
+        "kind: meeting = Gespräch, Call oder Besprechung mit mehreren Personen; "
+        "vorlesung = Vortrag, Vorlesung, Lehrvideo, Tutorial (einer erklärt Stoff); "
+        "memo = kurze Sprachnotiz an sich selbst.\n"
+        "title: 3 bis 7 Wörter, konkret und sachlich, worum es geht (Thema, Kunde, "
+        "Fach), in der Sprache des Transkripts, ohne Datum, ohne Anführungszeichen. "
+        "Erfinde keine Namen.\n"
+        "folder: Nimm einen vorhandenen Ordner, wenn er klar passt (auch einen "
+        "Unterordner). Sonst schlage einen kurzen neuen Ordner vor, aber nur für "
+        "ein klar wiederkehrendes Thema wie eine Firma, einen Kunden oder ein "
+        "Studienfach. Im Zweifel leerer String.\n" + folder_hint)
+    user = (f"Dauer: {int(duration // 60)} Minuten. Sprecher: "
+            f"{', '.join(speakers) if speakers else 'unbekannt'}.\n\n"
+            f"Transkript (Auszug):\n{excerpt}")
+    data = llm_chat(cfg, [{"role": "system", "content": system},
+                          {"role": "user", "content": user}],
+                    temperature=0.2, timeout=180, json_schema=ORGANIZE_SCHEMA)
+    if not isinstance(data, dict):
+        raise ValueError("unerwartete KI-Antwort")
+    changes: dict[str, str] = {}
+    kind = str(data.get("kind", "")).strip().lower()
+    if kind in KIND_NOTES and kind != meta.get("kind"):
+        meta["kind"] = changes["kind"] = kind
+    title = str(data.get("title", "")).strip().strip('"„“').splitlines()[0][:80] \
+        if str(data.get("title", "")).strip() else ""
+    if title and meta.get("title_source") != "user" and title != meta.get("title"):
+        meta["title"] = changes["title"] = title
+        meta["title_source"] = "auto"
+    folder = normalize_folder(str(data.get("folder", "")))
+    if folder and cfg.get("recorder_auto_folder", True) \
+            and (force or not meta.get("folder")) and meta.get("folder_source") != "user":
+        if folder != meta.get("folder"):
+            meta["folder"] = changes["folder"] = folder
+            meta["folder_source"] = "auto"
+    if changes:
+        _write_json(meta_path, meta)
+    return {"base": base, "changes": changes}
+
+
+TASKS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "tasks": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string"},
+                    "priority": {"type": "string", "enum": ["hoch", "mittel", "niedrig"]},
+                    "mine": {"type": "boolean"},
+                    "owner": {"type": "string"},
+                    "from": {"type": "string"},
+                    "due": {"type": "string"},
+                    "due_date": {"type": "string"},
+                    "time": {"type": "string"},
+                },
+                "required": ["task", "priority", "mine", "owner", "from", "due", "due_date",
+                             "time"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["tasks"],
+    "additionalProperties": False,
+}
+
+TASKS_SYSTEM = (
+    "Du liest das Transkript einer Besprechung und listest die konkreten Aufgaben "
+    "(To-dos), die darin vergeben oder zugesagt werden. Antworte nur mit JSON: "
+    '{"tasks": [{"task", "priority", "mine", "owner", "from", "due", "due_date", "time"}]}.\n'
+    "- task: eine klare, umsetzbare Aufgabe, beginnend mit einem Verb, max. 15 Wörter.\n"
+    "- mine: true, wenn der Nutzer ('Ich' im Transkript) die Aufgabe erledigen soll "
+    "oder sie zugesagt hat. Ohne Sprechermarkierung: true, wenn sie den Zuhörer betrifft.\n"
+    "- owner: wer sie erledigt ('Ich' oder Name). from: wer sie vergeben hat, sonst ''.\n"
+    "- priority: 'hoch' = ausdrücklich dringend, wichtig oder mit naher Frist, oder vom "
+    "Chef/Kunden klar gefordert; 'mittel' = normale Arbeitsaufgabe; 'niedrig' = "
+    "nice to have, optional, 'wenn Zeit ist'.\n"
+    "- due: genannte Frist wörtlich ('bis Freitag'), sonst ''.\n"
+    + "- due_date: dieselbe Frist als Datum YYYY-MM-DD. Relative Angaben rechnest du vom "
+    "Datum der Aufnahme aus um (es steht unten): 'heute', 'morgen', 'bis Freitag' (der "
+    "naechste Freitag), 'naechste Woche' (Freitag der Folgewoche), 'Ende des Monats', "
+    "'in zwei Wochen'. Sagt jemand 'moeglichst heute' oder 'asap', ist es das Datum der "
+    "Aufnahme. Keine Frist genannt: ''.\n"
+    "- time: [mm:ss]-Marke der Stelle im Transkript, sonst ''.\n"
+    "Nur echte Aufgaben, keine bloßen Themen oder Feststellungen. Keine Duplikate. "
+    "Leere Liste, wenn es keine gibt."
+)
+
+
+WEEKDAYS_DE = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag",
+               "Sonntag")
+
+
+def _date_context(when: datetime, what: str) -> str:
+    return (f"{what} ist vom {WEEKDAYS_DE[when.weekday()]}, {when:%d.%m.%Y} "
+            f"(ISO {when:%Y-%m-%d}). Heute ist {datetime.now():%d.%m.%Y}.")
+
+
+def _norm_due_date(value: Any) -> str:
+    """'2026-12-05' stays, anything unparsable becomes ''."""
+    text = str(value or "").strip()
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", text)
+    if not m:
+        m2 = re.match(r"^(\d{1,2})\.(\d{1,2})\.(\d{4})", text)
+        if not m2:
+            return ""
+        d, mo, y = m2.groups()
+        text = f"{y}-{int(mo):02d}-{int(d):02d}"
+    try:
+        return datetime.strptime(text[:10], "%Y-%m-%d").strftime("%Y-%m-%d")
+    except ValueError:
+        return ""
+
+
+def _recording_date(base: str) -> datetime:
+    meta = _read_json(RECORDINGS_DIR / f"{base}.meta.json", {})
+    try:
+        return datetime.fromisoformat(str(meta.get("created", "")))
+    except ValueError:
+        m = re.match(r"(\d{8})-(\d{6})", base)
+        return datetime.strptime(m.group(0), "%Y%m%d-%H%M%S") if m else datetime.now()
+
+
+def extract_tasks(base: str, cfg: dict[str, Any]) -> dict:
+    """Ask the AI for the to-dos of a recording, keep done-flags of tasks that
+    survive a re-run, store <base>.tasks.json."""
+    txt_path = RECORDINGS_DIR / f"{base}.txt"
+    if not txt_path.exists():
+        return {"error": "transcript_not_found", "base": base}
+    transcript = txt_path.read_text(encoding="utf-8").strip()
+    when = _date_context(_recording_date(base), "Die Aufnahme")
+    found: list[dict] = []
+    for block in _split_words(transcript, 6000):
+        data = llm_chat(cfg, [{"role": "system", "content": TASKS_SYSTEM + _speaker_hint(transcript)},
+                              {"role": "user", "content": f"{when}\n\nTranskript:\n{block}"}],
+                        temperature=0.2, timeout=300, json_schema=TASKS_SCHEMA)
+        items = data.get("tasks", []) if isinstance(data, dict) else data
+        for it in items or []:
+            if isinstance(it, dict) and str(it.get("task", "")).strip():
+                found.append(it)
+    path = RECORDINGS_DIR / f"{base}.tasks.json"
+    old = _read_json(path, {})
+    # what Sam did with a task (ticked, noted, talked to the AI, changed the
+    # deadline or the order) survives a re-run
+    kept = {str(t.get("task", "")).strip().lower(): t for t in old.get("tasks", [])
+            if isinstance(t, dict)}
+    seen, tasks = set(), []
+    for it in found:
+        text = str(it.get("task", "")).strip()
+        key = text.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        prio = str(it.get("priority", "mittel")).lower()
+        entry = {
+            "task": text,
+            "priority": prio if prio in ("hoch", "mittel", "niedrig") else "mittel",
+            "mine": bool(it.get("mine", True)),
+            "owner": str(it.get("owner", "")).strip(),
+            "from": str(it.get("from", "")).strip(),
+            "due": str(it.get("due", "")).strip(),
+            "due_date": _norm_due_date(it.get("due_date")),
+            "time": str(it.get("time", "")).strip(),
+            "done": False,
+        }
+        before = kept.get(key)
+        if before:
+            for field in ("done", "note", "chat", "order", "confirmed_by"):
+                if field in before:
+                    entry[field] = before[field]
+            if before.get("edited"):
+                for field in ("priority", "due", "due_date"):
+                    entry[field] = before.get(field, entry[field])
+                entry["edited"] = True
+        tasks.append(entry)
+    out = {"tasks": tasks, "created": datetime.now().isoformat(timespec="seconds"),
+           "provider": str(cfg.get("llm_provider", "ollama"))}
+    _write_json(path, out)
+    return {"base": base, "tasks": len(tasks),
+            "mine": sum(1 for x in tasks if x["mine"])}
+
+
+def cmd_tasks(args: argparse.Namespace) -> int:
+    try:
+        r = extract_tasks(args.base, load_config())
+    except Exception as exc:  # noqa: BLE001
+        r = {"error": str(exc)[:300], "base": args.base}
+    print(json.dumps(r, ensure_ascii=False))
+    return 1 if "error" in r else 0
+
+
+def cmd_organize(args: argparse.Namespace) -> int:
+    """Auto-file one recording or all of them (kind, title, folder)."""
+    cfg = load_config()
+    bases = [args.base] if args.base else sorted(
+        (p.name[:-len(".meta.json")] for p in RECORDINGS_DIR.glob("*.meta.json")),
+        reverse=True)
+    results = []
+    for base in bases:
+        try:
+            r = organize_recording(base, cfg, force=bool(args.force))
+        except Exception as exc:  # noqa: BLE001 — keep going with the others
+            r = {"base": base, "error": str(exc)[:200]}
+        results.append(r)
+        print(f"[recorder] organize {base}: {r}", file=sys.stderr, flush=True)
+    changed = sum(1 for r in results if r.get("changes"))
+    errors = [r for r in results if r.get("error")]
+    out = {"organized": changed, "total": len(results), "results": results}
+    if errors and not changed:
+        out["error"] = errors[0]["error"]
+    print(json.dumps(out, ensure_ascii=False))
+    return 0 if not (errors and not changed) else 1
 
 
 def _decode_chunk(audio: Path, start: float, length: float):
@@ -761,8 +1043,10 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
     have_dur = duration > 0.5
     window = min(15.0, chunk / 3.0)
     start_pos = float(prog.get("seconds_done", 0.0)) if not args.restart else 0.0
+    seg_path = RECORDINGS_DIR / f"{base}{SEGMENTS_SUFFIX}"
     if args.restart:
         txt_path.unlink(missing_ok=True)
+        seg_path.unlink(missing_ok=True)
     if have_dur and start_pos >= duration - 0.5 and txt_path.exists():
         print(json.dumps({"base": base, "status": "already_done", "chars": len(txt_path.read_text())}))
         return 0
@@ -784,7 +1068,10 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
     pos = start_pos
     segs = 0
     mode = "a" if start_pos > 0 else "w"
-    with open(txt_path, mode, encoding="utf-8") as fh:
+    if mode == "w":
+        seg_path.unlink(missing_ok=True)
+    with open(txt_path, mode, encoding="utf-8") as fh, \
+            open(seg_path, "a", encoding="utf-8") as seg_fh:
         while True:
             if have_dur and pos >= duration - 0.5:
                 break
@@ -798,8 +1085,21 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
             audio_np = _decode_chunk(audio, pos, length)
             if audio_np.size < SAMPLE_RATE // 2:  # < 0.5s -> end of file
                 break
-            paragraphs = _segments_to_paragraphs(
-                backend.transcribe_segments(audio_np), offset=pos)
+            raw_segments = backend.transcribe_segments(audio_np)
+            # Raw Whisper segments with absolute times: speaker diarization
+            # later labels the transcript per sentence instead of per
+            # paragraph (paragraphs often span several speakers).
+            words = backend.last_words or [None] * len(raw_segments)
+            for (s_start, s_end, s_text), s_words in zip(raw_segments, words):
+                if not s_text.strip():
+                    continue
+                row: list = [round(pos + s_start, 2), round(pos + s_end, 2), s_text.strip()]
+                if s_words:
+                    row.append([[round(pos + ws, 2), round(pos + we, 2), w]
+                                for ws, we, w in s_words])
+                seg_fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+            seg_fh.flush()
+            paragraphs = _segments_to_paragraphs(raw_segments, offset=pos)
             if paragraphs:
                 fh.write("".join(
                     f"[{_fmt_ts(start)}] {text}\n\n" for start, text in paragraphs))
@@ -814,8 +1114,6 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
     chars = len(txt_path.read_text()) if txt_path.exists() else 0
     # Post-analysis pipeline — every step is best effort and reports its
     # phase via progress.json so the GUI can narrate what's happening.
-    _progress(total, "title", segs)
-    _maybe_auto_title(base, cfg)
     if cfg.get("speaker_enabled") and cfg.get("recorder_auto_speakers", True) \
             and total >= 20:
         _progress(total, "speakers", segs)
@@ -823,6 +1121,13 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
             cmd_diarize(argparse.Namespace(base=base, quiet=True))
         except Exception as exc:  # noqa: BLE001 — best effort
             print(f"[recorder] speakers skipped: {exc}", file=sys.stderr, flush=True)
+    if cfg.get("recorder_auto_title", True):
+        _progress(total, "title", segs)
+        try:
+            organize_recording(base, cfg)
+        except Exception as exc:  # noqa: BLE001 — AI down never fails transcription
+            print(f"[recorder] organize skipped: {exc}", file=sys.stderr, flush=True)
+            _maybe_auto_title(base, cfg)
     if cfg.get("recorder_auto_chapters", True) and total >= 120:
         _progress(total, "chapters", segs)
         try:
@@ -835,6 +1140,21 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
             _maybe_auto_note(base, cfg, total)
         except Exception as exc:  # noqa: BLE001 — best effort
             print(f"[recorder] auto-note skipped: {exc}", file=sys.stderr, flush=True)
+    if cfg.get("recorder_auto_tasks", True) and \
+            _read_json(RECORDINGS_DIR / f"{base}.meta.json", {}).get("kind") == "meeting":
+        _progress(total, "tasks", segs)
+        try:
+            extract_tasks(base, cfg)
+        except Exception as exc:  # noqa: BLE001 — best effort
+            print(f"[recorder] tasks skipped: {exc}", file=sys.stderr, flush=True)
+    if cfg.get("memory_enabled", True):
+        _progress(total, "memory", segs)
+        try:
+            import memory
+            memory.sync()
+            memory.learn(f"rec:{base}", cfg)
+        except Exception as exc:  # noqa: BLE001 — best effort
+            print(f"[recorder] memory skipped: {exc}", file=sys.stderr, flush=True)
     _progress(total, "done", segs)
     _notify("Transkription fertig", f"{base} ({chars} Zeichen)")
     print(json.dumps({"base": base, "status": "done", "chars": chars}))
@@ -847,7 +1167,8 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
 # ── phase 3: summarize via Ollama (map-reduce) ───────────────────────────────
 
 def _ollama_chat(cfg: dict[str, Any], system: str, user: str, timeout: int = 300) -> str:
-    return ollama_chat(
+    """Text answer from the configured AI (Ollama or Claude, see llm_chat)."""
+    return llm_chat(
         cfg,
         [{"role": "system", "content": system}, {"role": "user", "content": user}],
         temperature=0.3, timeout=timeout,
@@ -988,24 +1309,262 @@ def cmd_chapters(args: argparse.Namespace) -> int:
     return 0
 
 
-def _speaker_at(labels: list, t: float) -> str:
-    """Speaker label whose [start,end] interval contains time t (else '')."""
-    for start, end, label in labels:
-        if start <= t <= end:
-            return label
-    # nearest by start if no exact containment (paragraph starts land in gaps)
-    best, best_d = "", 1e9
-    for start, end, label in labels:
-        d = abs(start - t)
-        if d < best_d:
+_PARA_RE = re.compile(r"^(\[\d+:\d{2}(?::\d{2})?\])\s*(?:[^:\n]{1,20}:\s*)?(.*)$", re.DOTALL)
+
+
+def _overlap_label(turns: list, start: float, end: float, max_gap: float = 2.0) -> str:
+    """Speaker with the most overlap in [start, end]; else the nearest turn
+    within max_gap seconds; else ''."""
+    talk: dict[str, float] = {}
+    for t_start, t_end, label in turns:
+        ov = min(end, t_end) - max(start, t_start)
+        if ov > 0:
+            talk[label] = talk.get(label, 0.0) + ov
+    if talk:
+        return max(talk, key=talk.get)
+    best, best_d = "", max_gap
+    for t_start, t_end, label in turns:
+        d = max(0.0, t_start - end, start - t_end)
+        if d <= best_d:
             best, best_d = label, d
-    return best if best_d < 8.0 else ""
+    return best
+
+
+def _label_segments(segments: list, turns: list) -> list:
+    """[(start, end, text[, words])] -> [(start, end, text, label)].
+
+    With word timings a segment that spans a speaker change is split there;
+    without, the whole segment goes to the speaker who talks most in it.
+    Pieces without any nearby speech turn inherit the previous label.
+    """
+    out, prev = [], ""
+    for seg in segments:
+        start, end, text = float(seg[0]), float(seg[1]), seg[2]
+        words = seg[3] if len(seg) > 3 and seg[3] else None
+        if not words:
+            label = _overlap_label(turns, start, end) or prev
+            out.append((start, end, text, label))
+            prev = label
+            continue
+        run: list = []
+        run_label = None
+        for ws, we, w in words:
+            label = _overlap_label(turns, float(ws), float(we), max_gap=1.0) or run_label or prev
+            if run and label != run_label:
+                out.append((run[0][0], run[-1][1], "".join(x[2] for x in run).strip(), run_label))
+                run = []
+            run.append((float(ws), float(we), str(w)))
+            run_label = label
+        if run:
+            out.append((run[0][0], run[-1][1], "".join(x[2] for x in run).strip(), run_label))
+        prev = run_label or prev
+    return _absorb_stray_words(out)
+
+
+def _absorb_stray_words(labeled: list) -> list:
+    """A single word between two other speakers is almost always timing
+    jitter at a turn boundary ("Ich: Das" / "Sprecher 2: ist ein ...").
+    Give it to the neighbour it is closer to in time."""
+    out = list(labeled)
+    for i, (start, end, text, label) in enumerate(out):
+        if len(str(text).split()) > 1:
+            continue
+        prev_l = out[i - 1] if i > 0 else None
+        next_l = out[i + 1] if i + 1 < len(out) else None
+        if (prev_l is None or prev_l[3] != label) and (next_l is None or next_l[3] != label):
+            gap_prev = start - prev_l[1] if prev_l else float("inf")
+            gap_next = next_l[0] - end if next_l else float("inf")
+            target = prev_l if gap_prev < gap_next else next_l
+            if target is not None:
+                out[i] = (start, end, text, target[3])
+    return out
+
+
+def _speaker_paragraphs(labeled: list, max_span: float = 45.0, gap: float = 2.0) -> list:
+    """Group labelled segments into paragraphs; a new paragraph starts on a
+    speaker change, a pause > gap or after ~max_span seconds."""
+    paras: list[list] = []
+    prev_end = 0.0
+    for start, end, text, label in labeled:
+        text = str(text).strip()
+        if not text:
+            continue
+        if (not paras or label != paras[-1][1] or start - prev_end > gap
+                or end - paras[-1][0] > max_span):
+            paras.append([start, label, [text]])
+        else:
+            paras[-1][2].append(text)
+        prev_end = end
+    return [(s, label, " ".join(parts)) for s, label, parts in paras]
+
+
+def _plain_words(text: str) -> list[str]:
+    """Transcript words without [mm:ss] markers and speaker prefixes."""
+    words: list[str] = []
+    for para in text.split("\n\n"):
+        p = para.strip()
+        m = _PARA_RE.match(p)
+        words.extend((m.group(2) if m else p).split())
+    return words
+
+
+def _load_asr_segments(base: str) -> list:
+    path = RECORDINGS_DIR / f"{base}{SEGMENTS_SUFFIX}"
+    out = []
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                row = json.loads(line)
+                words = row[3] if len(row) > 3 else None
+                out.append((float(row[0]), float(row[1]), str(row[2]), words))
+    except Exception:  # noqa: BLE001 — missing/garbled sidecar = fallback
+        return []
+    return sorted(out, key=lambda x: x[0])
+
+
+def _relabel_transcript(text: str, turns: list, segments: list) -> str:
+    """Rewrite a transcript with speaker prefixes.
+
+    With Whisper segments (new recordings) and an unedited transcript, every
+    sentence is labelled and paragraphs are re-split at speaker changes.
+    Otherwise (older recordings, or the user edited the text) each paragraph
+    keeps its text and gets the speaker who talks most inside it.
+    """
+    if segments and _plain_words(text) == " ".join(s[2] for s in segments).split():
+        paras = _speaker_paragraphs(_label_segments(segments, turns))
+        return "\n\n".join(
+            f"[{_fmt_ts(start)}] {label + ': ' if label else ''}{body}".rstrip()
+            for start, label, body in paras) + "\n"
+
+    parsed = []  # (secs or None, stamp, body, raw)
+    for para in text.split("\n\n"):
+        p = para.strip()
+        if not p:
+            continue
+        m = _PARA_RE.match(p)
+        if m:
+            parsed.append((_stamp_to_secs(m.group(1)), m.group(1), m.group(2), p))
+        else:
+            parsed.append((None, "", "", p))
+    starts = [s for s, *_ in parsed if s is not None and s >= 0]
+    last_end = max((e for _s, e, _l in turns), default=0.0)
+    out = []
+    for secs, stamp, body, raw in parsed:
+        if secs is None or secs < 0:
+            out.append(raw)
+            continue
+        later = [s for s in starts if s > secs]
+        end = min(later) if later else max(secs + 45.0, last_end)
+        who = _overlap_label(turns, secs, end)
+        out.append(f"{stamp} {who + ': ' if who else ''}{body}".rstrip())
+    return "\n\n".join(out) + "\n"
+
+
+def _norm_word(w: str) -> str:
+    return re.sub(r"[^\w]", "", w.lower())
+
+
+def _align_paragraph(words: list[str], asr: list, start: float, end: float) -> list:
+    """Give every transcript word a (start, end) from the timing pass.
+
+    Words are matched to the fast model's words with difflib; unmatched
+    words are spread evenly between their matched neighbours. Returns
+    [[ws, we, " word"], ...] in transcript order.
+    """
+    import difflib
+    a = [_norm_word(w) for w in words]
+    b = [_norm_word(x[2]) for x in asr]
+    times: list = [None] * len(words)
+    sm = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    for i, j, n in sm.get_matching_blocks():
+        for k in range(n):
+            if a[i + k]:
+                times[i + k] = (float(asr[j + k][0]), float(asr[j + k][1]))
+    out, k = [], 0
+    while k < len(words):
+        if times[k] is not None:
+            out.append([round(times[k][0], 2), round(times[k][1], 2), " " + words[k]])
+            k += 1
+            continue
+        gap_end = k
+        while gap_end < len(words) and times[gap_end] is None:
+            gap_end += 1
+        lo = out[-1][1] if out else start
+        hi = times[gap_end][0] if gap_end < len(words) else max(end, lo)
+        hi = max(hi, lo)
+        step = (hi - lo) / (gap_end - k)
+        for m in range(k, gap_end):
+            ws = lo + (m - k) * step
+            out.append([round(ws, 2), round(ws + step, 2), " " + words[m]])
+        k = gap_end
+    return out
+
+
+def _timing_words(audio_path: Path, cfg: dict) -> list:
+    """Word timestamps from a small, fast Whisper model (text is discarded;
+    only the timing is used). Empty list if faster-whisper is missing."""
+    try:
+        from faster_whisper import WhisperModel
+    except Exception:  # noqa: BLE001
+        return []
+    name = str(cfg.get("recorder_timing_model", "base"))
+    model = WhisperModel(name, device="cpu", compute_type="int8",
+                         cpu_threads=max(1, os.cpu_count() or 1),
+                         download_root=str(CACHE_DIR / "models-faster"))
+    lang = str(cfg.get("recorder_language") or "").strip().lower()
+    segments, _ = model.transcribe(
+        _decode_chunk(audio_path, 0.0, 10 * 3600),
+        language=None if lang in ("", "auto") else lang,
+        beam_size=1, word_timestamps=True, vad_filter=True,
+        condition_on_previous_text=False)
+    return [(float(w.start), float(w.end), str(w.word))
+            for seg in segments for w in (seg.words or [])]
+
+
+def ensure_word_timings(base: str, cfg: dict | None = None) -> bool:
+    """Older recordings (and the OpenVINO backend) have no per-word times,
+    so speaker labels could only be set per paragraph and conversations got
+    lumped together. Run a quick timing pass and write a segments sidecar
+    that carries the existing transcript text word for word, so nothing in
+    the text changes. Returns True if word timings are available."""
+    segs = _load_asr_segments(base)
+    if any(s[3] for s in segs):
+        return True
+    txt_path = RECORDINGS_DIR / f"{base}.txt"
+    audio_path = RECORDINGS_DIR / f"{base}.opus"
+    if not txt_path.exists() or not audio_path.exists():
+        return False
+    paras = []
+    for para in txt_path.read_text(encoding="utf-8").split("\n\n"):
+        m = _PARA_RE.match(para.strip())
+        if m:
+            paras.append((_stamp_to_secs(m.group(1)), m.group(2).split()))
+        elif para.strip():
+            return False  # unstamped text: cannot place it in time
+    if not paras:
+        return False
+    asr = _timing_words(audio_path, cfg or load_config())
+    if not asr:
+        return False
+    rows = []
+    for idx, (start, words) in enumerate(paras):
+        if not words:
+            continue
+        end = paras[idx + 1][0] if idx + 1 < len(paras) else (asr[-1][1] if asr else start + 30)
+        window = [w for w in asr if w[1] >= start - 3.0 and w[0] <= end + 3.0]
+        timed = _align_paragraph(words, window, start, end)
+        rows.append([timed[0][0], timed[-1][1], " ".join(words), timed])
+    from common import atomic_write
+    atomic_write(RECORDINGS_DIR / f"{base}{SEGMENTS_SUFFIX}",
+                 "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+    return True
 
 
 def cmd_diarize(args: argparse.Namespace) -> int:
     """Detect speakers, label the enrolled user as 'Ich', store speakers.json
-    and rewrite the transcript with 'Sprecher:' prefixes per paragraph."""
-    import numpy as np
+    and rewrite the transcript with 'Sprecher:' prefixes."""
+    if getattr(args, "all", False) or not args.base:
+        return _diarize_all()
     base = args.base
     audio_path = RECORDINGS_DIR / f"{base}.opus"
     txt_path = RECORDINGS_DIR / f"{base}.txt"
@@ -1025,7 +1584,14 @@ def cmd_diarize(args: argparse.Namespace) -> int:
     if samples.size < 16000:
         print(json.dumps({"error": "audio_too_short", "base": base}))
         return 1
-    labels, voices = speaker.diarize_and_label(samples, 16000)
+    num = int(getattr(args, "speakers", 0) or 0)
+    if txt_path.exists():
+        try:
+            ensure_word_timings(base)
+        except Exception as exc:  # noqa: BLE001 — paragraph labels as fallback
+            print(f"[recorder] word timing pass failed: {exc}", file=sys.stderr)
+    labels, voices = speaker.diarize_and_label(
+        samples, 16000, num_speakers=num if num > 0 else None)
     if not labels:
         print(json.dumps({"error": "no_speakers", "base": base}))
         return 1
@@ -1039,29 +1605,10 @@ def cmd_diarize(args: argparse.Namespace) -> int:
         "model": speaker.model_key(),
     })
 
-    # Rewrite transcript paragraphs with a speaker prefix (idempotent: strip
-    # any existing 'Name: ' after the [mm:ss] marker first).
     if txt_path.exists():
-        import re
-        out_lines = []
-        for para in txt_path.read_text(encoding="utf-8").split("\n\n"):
-            p = para.strip()
-            if not p:
-                continue
-            m = re.match(r"^(\[\d+:\d{2}(?::\d{2})?\])\s*(?:[^:\n]{1,20}:\s*)?(.*)$", p, re.DOTALL)
-            if m:
-                stamp, body = m.group(1), m.group(2)
-                secs = 0
-                mm = re.match(r"\[(\d+):(\d{2})(?::(\d{2}))?\]", stamp)
-                if mm:
-                    g = mm.groups()
-                    secs = (int(g[0]) * 3600 + int(g[1]) * 60 + int(g[2])) if g[2] else (int(g[0]) * 60 + int(g[1]))
-                who = _speaker_at(labels, secs)
-                out_lines.append(f"{stamp} {who + ': ' if who else ''}{body}".rstrip())
-            else:
-                out_lines.append(p)
         from common import atomic_write
-        atomic_write(txt_path, "\n\n".join(out_lines) + "\n")
+        text = txt_path.read_text(encoding="utf-8")
+        atomic_write(txt_path, _relabel_transcript(text, labels, _load_asr_segments(base)))
 
     n_speakers = len({l for _, _, l in labels})
     if not getattr(args, "quiet", False):  # pipeline: one notification at the end
@@ -1071,6 +1618,39 @@ def cmd_diarize(args: argparse.Namespace) -> int:
     return 0
 
 
+MIN_DIARIZE_SECONDS = 30.0
+
+
+def _diarize_all() -> int:
+    """Re-run speaker recognition on every transcribed recording, e.g. after
+    the algorithm improved. Short clips are skipped."""
+    import contextlib
+    import io
+    bases = sorted((p.name[:-len(".meta.json")] for p in RECORDINGS_DIR.glob("*.meta.json")),
+                   reverse=True)
+    done, results = 0, []
+    for base in bases:
+        if not (RECORDINGS_DIR / f"{base}.txt").exists() or \
+                _probe_duration(RECORDINGS_DIR / f"{base}.opus") < MIN_DIARIZE_SECONDS:
+            continue
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                rc = cmd_diarize(argparse.Namespace(base=base, speakers=0, quiet=True, all=False))
+            lines = [ln for ln in buf.getvalue().splitlines() if ln.strip()]
+            r = json.loads(lines[-1]) if lines else {"base": base, "error": "no output"}
+        except Exception as exc:  # noqa: BLE001 — keep going with the others
+            rc, r = 1, {"base": base, "error": str(exc)[:200]}
+        done += rc == 0
+        results.append(r)
+        print(f"[recorder] diarize {base}: {r}", file=sys.stderr, flush=True)
+    out = {"diarized": done, "total": len(results), "results": results}
+    if results and not done:
+        out["error"] = results[0].get("error", "failed")
+    print(json.dumps(out, ensure_ascii=False))
+    return 0 if done or not results else 1
+
+
 def _rename_speaker_in_transcript(text: str, old: str, new: str) -> str:
     """Replace '[mm:ss] Old:' paragraph prefixes with the new name."""
     pat = re.compile(r"^(\[\d+:\d{2}(?::\d{2})?\]\s+)" + re.escape(old) + ":",
@@ -1078,14 +1658,9 @@ def _rename_speaker_in_transcript(text: str, old: str, new: str) -> str:
     return pat.sub(lambda m: m.group(1) + new + ":", text)
 
 
-def cmd_rename_speaker(args: argparse.Namespace) -> int:
-    """Give a diarized speaker a real name: rewrites transcript + speakers.json
-    and stores the voice in the global registry so future recordings
-    recognize this person automatically."""
-    base, old, new = args.base, args.old.strip(), args.new.strip()
-    if not new or len(new) > 20 or ":" in new or "\n" in new or new == "Ich":
-        print(json.dumps({"error": "bad_name", "base": base}))
-        return 1
+def _rename_in_recording(base: str, old: str, new: str) -> tuple[bool, dict]:
+    """Rename one speaker label in speakers.json and the transcript.
+    Returns (changed, speakers-data after the rename)."""
     spk_path = RECORDINGS_DIR / f"{base}.speakers.json"
     data = _read_json(spk_path, {})
     if isinstance(data, list):  # pre-registry format: bare segment list
@@ -1108,21 +1683,68 @@ def cmd_rename_speaker(args: argparse.Namespace) -> int:
             from common import atomic_write
             atomic_write(txt_path, new_text)
             changed = True
+    data = {"segments": segments, "voices": voices,
+            "model": data.get("model", "campplus")}
+    if changed:
+        _write_json(spk_path, data)
+    return changed, data
+
+
+def _propagate_name(name: str, skip_base: str) -> list[str]:
+    """After naming a voice, label the same person in all OTHER recordings
+    where they are still an anonymous 'Sprecher N' — uses the per-speaker
+    embeddings stored in speakers.json, no audio is re-processed."""
+    import speaker
+    registry = speaker.named_vectors()
+    if name not in registry:
+        return []
+    key = speaker.model_key()
+    renamed: list[str] = []
+    for spk_path in sorted(RECORDINGS_DIR.glob("*.speakers.json")):
+        base = spk_path.name[:-len(".speakers.json")]
+        if base == skip_base:
+            continue
+        data = _read_json(spk_path, {})
+        if not isinstance(data, dict) or str(data.get("model", "campplus")) != key:
+            continue
+        labels = {s.get("label") for s in data.get("segments") or []}
+        if name in labels:
+            continue
+        candidates = {lbl: vec for lbl, vec in (data.get("voices") or {}).items()
+                      if vec and str(lbl).startswith("Sprecher ") and lbl in labels}
+        for lbl, who in speaker.match_names(candidates, registry).items():
+            if who == name and _rename_in_recording(base, lbl, name)[0]:
+                renamed.append(base)
+    return renamed
+
+
+def cmd_rename_speaker(args: argparse.Namespace) -> int:
+    """Give a diarized speaker a real name: rewrites transcript + speakers.json,
+    stores the voice in the global registry so future recordings recognize
+    this person automatically, and names them in older recordings too."""
+    base, old, new = args.base, args.old.strip(), args.new.strip()
+    if not new or len(new) > 20 or ":" in new or "\n" in new or new == "Ich":
+        print(json.dumps({"error": "bad_name", "base": base}))
+        return 1
+    changed, data = _rename_in_recording(base, old, new)
     if not changed:
         print(json.dumps({"error": "speaker_not_found", "base": base}))
         return 1
-    _write_json(spk_path, {"segments": segments, "voices": voices})
+    voices = data.get("voices") or {}
     voice_saved = False
+    also: list[str] = []
     if voices.get(new):
         try:
             import speaker
             if str(data.get("model", "campplus")) == speaker.model_key():
                 voice_saved = speaker.save_named_voice(new, voices[new])
+                if voice_saved and not getattr(args, "no_propagate", False):
+                    also = _propagate_name(new, base)
         except Exception as exc:  # noqa: BLE001 — renaming still succeeded
             print(f"[recorder] voice registry skipped: {exc}",
                   file=sys.stderr, flush=True)
     print(json.dumps({"base": base, "renamed": old, "to": new,
-                      "voice_saved": voice_saved}))
+                      "voice_saved": voice_saved, "also_renamed": also}))
     return 0
 
 
@@ -1192,7 +1814,8 @@ def cmd_reassign_speaker(args: argparse.Namespace) -> int:
             moved += 1
     if data.get("segments"):
         _write_json(spk_path, {"segments": data["segments"],
-                               "voices": data.get("voices") or {}})
+                               "voices": data.get("voices") or {},
+                               "model": data.get("model", "campplus")})
     print(json.dumps({"base": base, "stamp": stamp, "new": new,
                       "segments_moved": moved}))
     return 0
@@ -1224,6 +1847,7 @@ def cmd_mark_me(args: argparse.Namespace) -> int:
         if not speaker.enroll_vector(voices[label]):
             print(json.dumps({"error": "enroll_failed", "base": base}))
             return 1
+        speaker.add_me_prototype(voices[label])
         count = int(speaker.load_profile().get("count", 0))
     except Exception as exc:  # noqa: BLE001
         print(json.dumps({"error": f"speaker: {exc}", "base": base}))
@@ -1253,7 +1877,8 @@ def cmd_mark_me(args: argparse.Namespace) -> int:
                 seg["label"] = "Ich"
         voices["Ich"] = voices.pop(label)
         text = _rename_speaker_in_transcript(text, label, "Ich")
-        _write_json(spk_path, {"segments": segments, "voices": voices})
+        _write_json(spk_path, {"segments": segments, "voices": voices,
+                               "model": data.get("model", "campplus")})
         if text:
             from common import atomic_write
             atomic_write(txt_path, text)
@@ -1277,12 +1902,15 @@ def cmd_ask(args: argparse.Namespace) -> int:
     cfg = load_config()
 
     system = (
-        "Du beantwortest Fragen zu einer Audio-Transkription praezise und NUR "
-        "anhand des gegebenen Texts. Steht die Antwort nicht im Text, sage das "
-        "ehrlich. Antworte in der Sprache der Frage, kompakt und konkret. "
+        "Du beantwortest Fragen zu einer Audio-Transkription oder erledigst "
+        "Auftraege dazu (z. B. eine E-Mail entwerfen, eine Liste erstellen), "
+        "praezise und NUR anhand des gegebenen Texts. Erfinde nichts dazu; steht "
+        "etwas nicht im Text, sage das ehrlich. Antworte in der Sprache der "
+        "Frage, kompakt und konkret. "
         "Nenne, wo passend, die [mm:ss]-Zeitmarke(n) aus dem Transkript, an "
         "denen die Stelle vorkommt."
     ) + _speaker_hint(transcript)
+    system += _memory_context(question, exclude=f"rec:{base}", passages=4)
     blocks = _split_words(transcript, 3000)
     if len(blocks) == 1:
         answer = _ollama_chat(
@@ -1311,6 +1939,380 @@ def cmd_ask(args: argparse.Namespace) -> int:
     return 0
 
 
+# ── memory: assistant, pasted messages, sync ─────────────────────────────────
+
+def _memory_context(question: str, exclude: str | None = None, passages: int = 4) -> str:
+    """Background knowledge for the per-recording AI: a few facts and passages
+    from OTHER recordings/messages. Empty when the memory is unavailable."""
+    try:
+        import memory
+        facts = memory.relevant_facts(question, k=8)
+        hits = memory.search(question, k=passages, exclude_item=exclude)
+    except Exception:
+        return ""
+    if not facts and not hits:
+        return ""
+    out = ["\n\nHintergrundwissen aus Sams Gedaechtnis (nur nutzen, wenn es zur Frage "
+           "passt; kennzeichne es dann als 'aus anderer Aufnahme/Nachricht'):"]
+    out += [f"- {f['subject']}: {f['text']}" for f in facts]
+    out += [memory.fmt_passage(i + 1, p) for i, p in enumerate(hits)]
+    return "\n".join(out)
+
+
+ASSISTANT_SYSTEM = (
+    "Du bist Sams persoenlicher Arbeits-Assistent mit Gedaechtnis. Sam ist Werkstudent "
+    "und macht KI-Workflows und Automatisierungen; in Transkripten ist er 'Ich'. "
+    "Du kennst seine Aufnahmen (Meetings, Vorlesungen, Memos), eingefuegte Nachrichten "
+    "(z. B. E-Mails vom Chef), Aufgaben und frueheren Gespraeche mit dir - aber nur "
+    "ueber die unten mitgegebenen Fakten, Aufgaben und Quellen [Q1], [Q2] ... "
+    "Antworte auf Deutsch, konkret und knapp. Stuetze jede inhaltliche Aussage auf die "
+    "Quellen und nenne sie in eckigen Klammern, z. B. [Q2]. Wenn die Quellen etwas nicht "
+    "hergeben, sag das ehrlich und schlag vor, wo es stehen koennte. Erfinde keine "
+    "Termine, Namen oder Zahlen. Auftraege (E-Mail entwerfen, Plan machen, Liste "
+    "erstellen) fuehrst du direkt aus."
+)
+
+
+def assistant_answer(question: str, cfg: dict[str, Any] | None = None) -> dict:
+    import memory
+    cfg = cfg or load_config()
+    try:
+        memory.sync()
+    except Exception as exc:  # noqa: BLE001 — answer from what is indexed
+        print(f"[assistant] sync failed: {exc}", file=sys.stderr, flush=True)
+    history = _read_json(memory.ASSISTANT_CHAT, [])
+    recent = history[-6:] if isinstance(history, list) else []
+    # follow-up questions ("und bis wann?") need the previous turn for search
+    query = question if not recent else f"{recent[-1].get('q', '')}\n{question}"
+    facts = memory.relevant_facts(query, k=15)
+    hits = memory.search(query, k=int(cfg.get("memory_passages", 10)),
+                         kinds=None)
+    tasks = memory.open_tasks_text(25)
+    today = datetime.now()
+    weekday = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag",
+               "Sonntag")[today.weekday()]
+    parts = [f"Heute ist {weekday}, der {today:%d.%m.%Y}."]
+    if facts:
+        parts.append("Bekannte Fakten:\n" + "\n".join(
+            f"- {f['subject']}: {f['text']}" for f in facts))
+    if tasks:
+        parts.append("Offene Aufgaben von Sam:\n" + tasks)
+    if hits:
+        parts.append("Quellen:\n\n" + "\n\n".join(
+            memory.fmt_passage(i + 1, p) for i, p in enumerate(hits)))
+    else:
+        parts.append("Quellen: (keine passenden gefunden)")
+    if recent:
+        parts.append("Bisheriges Gespraech (nur zum Verstaendnis von Rueckfragen):\n" +
+                     "\n".join(f"Sam: {h.get('q', '')}\nDu: {str(h.get('a', ''))[:600]}"
+                               for h in recent))
+    user = "\n\n".join(parts) + f"\n\nSams Frage: {question}"
+    answer = llm_chat(cfg, [{"role": "system", "content": ASSISTANT_SYSTEM},
+                            {"role": "user", "content": user}],
+                      temperature=0.3, timeout=600)
+    sources = []
+    for i, p in enumerate(hits, 1):
+        if f"[Q{i}]" in str(answer):
+            sources.append({"n": i, "kind": p["kind"], "ref": p["ref"], "title": p["title"],
+                            "start": p.get("start"), "created": p.get("created", "")})
+    entry = {"q": question, "a": str(answer).strip(), "sources": sources,
+             "at": today.isoformat(timespec="seconds")}
+    history = history if isinstance(history, list) else []
+    history.append(entry)
+    _write_json(memory.ASSISTANT_CHAT, history[-500:])
+    return entry
+
+
+TASK_SYSTEM = (
+    "Du hilfst Sam, eine konkrete Aufgabe zu erledigen. Du bekommst die Aufgabe, die "
+    "Stelle in der Quelle (Transkript-Ausschnitt oder Nachricht), passendes Wissen aus "
+    "Sams Gedaechtnis und weitere Fundstellen [Q1], [Q2] ... Antworte auf Deutsch, "
+    "konkret und handlungsorientiert. Stuetze Aussagen auf die Quelle bzw. die Fundstellen "
+    "und nenne Zeitmarken [mm:ss] oder [Qn]. Erfinde keine Fakten; was unklar ist, "
+    "benennst du als offene Frage. Auftraege (Mail entwerfen, Schritte planen, Code-Skizze) "
+    "fuehrst du direkt aus."
+)
+
+
+def _transcript_window(base: str, stamp: str, before: float = 120, after: float = 240,
+                       max_words: int = 900) -> str:
+    """The part of a transcript around a [mm:ss] mark (whole text if no mark)."""
+    path = RECORDINGS_DIR / f"{base}.txt"
+    if not path.exists():
+        return ""
+    text = path.read_text(encoding="utf-8")
+    m = re.match(r"\[?(\d+):(\d{2})(?::(\d{2}))?\]?$", stamp.strip()) if stamp else None
+    if not m:
+        return " ".join(text.split()[:max_words])
+    a, b, c = m.groups()
+    t = int(a) * 3600 + int(b) * 60 + int(c) if c else int(a) * 60 + int(b)
+    out, words = [], 0
+    for para in text.split("\n\n"):
+        pm = re.match(r"\[(\d+):(\d{2})(?::(\d{2}))?\]", para.strip())
+        if not pm:
+            continue
+        x, y, z = pm.groups()
+        pt = int(x) * 3600 + int(y) * 60 + int(z) if z else int(x) * 60 + int(y)
+        if t - before <= pt <= t + after:
+            n = len(para.split())
+            if words + n > max_words:
+                break
+            out.append(para.strip())
+            words += n
+    return "\n\n".join(out)
+
+
+def task_answer(payload: dict, cfg: dict[str, Any] | None = None) -> dict:
+    import memory
+    cfg = cfg or load_config()
+    task = payload.get("task") or {}
+    question = str(payload.get("question", "")).strip()
+    source, ref = payload.get("source"), str(payload.get("ref", ""))
+    desc = [f"Aufgabe: {task.get('task', '')}",
+            f"Wichtigkeit: {task.get('priority', 'mittel')}"]
+    for key, label in (("from", "Vergeben von"), ("due", "Frist"), ("note", "Notiz von Sam")):
+        if task.get(key):
+            desc.append(f"{label}: {task[key]}")
+    if source == "recording":
+        excerpt = _transcript_window(ref, str(task.get("time", "")))
+        origin = f"Quelle: Aufnahme '{payload.get('title', '')}'\n{excerpt}"
+        exclude = f"rec:{ref}"
+    elif source == "inbox":
+        d = _read_json(memory.INBOX_DIR / f"{ref}.json", {})
+        origin = f"Quelle: Nachricht '{d.get('title', '')}'\n{d.get('text', '')}\n" \
+                 f"{d.get('image_text', '')}"
+        exclude = f"inbox:{ref}"
+    else:
+        origin, exclude = "Quelle: eigene Aufgabe von Sam", None
+    try:
+        memory.sync()
+    except Exception:
+        pass
+    query = f"{task.get('task', '')}\n{question}"
+    facts = memory.relevant_facts(query, k=12)
+    hits = memory.search(query, k=6, exclude_item=exclude)
+    parts = ["\n".join(desc), origin]
+    if facts:
+        parts.append("Wissen aus dem Gedaechtnis:\n" + "\n".join(
+            f"- {f['subject']}: {f['text']}" for f in facts))
+    if hits:
+        parts.append("Weitere Fundstellen:\n\n" + "\n\n".join(
+            memory.fmt_passage(i + 1, h) for i, h in enumerate(hits)))
+    history = payload.get("history") or []
+    if history:
+        parts.append("Bisher zu dieser Aufgabe besprochen:\n" + "\n".join(
+            f"Sam: {h.get('q', '')}\nDu: {str(h.get('a', ''))[:600]}" for h in history))
+    answer = llm_chat(cfg, [{"role": "system", "content": TASK_SYSTEM},
+                            {"role": "user", "content": "\n\n".join(parts) +
+                             f"\n\nSams Frage: {question}"}],
+                      temperature=0.3, timeout=600)
+    return {"answer": str(answer).strip()}
+
+
+def cmd_task_ask(args: argparse.Namespace) -> int:
+    try:
+        payload = json.loads(Path(args.input).read_text(encoding="utf-8"))
+        r = task_answer(payload)
+    except Exception as exc:  # noqa: BLE001
+        r = {"error": str(exc)[:300]}
+    print(json.dumps(r, ensure_ascii=False))
+    return 1 if "error" in r else 0
+
+
+def cmd_assistant(args: argparse.Namespace) -> int:
+    try:
+        r = assistant_answer(args.question)
+    except Exception as exc:  # noqa: BLE001
+        r = {"error": str(exc)[:300]}
+    print(json.dumps(r, ensure_ascii=False))
+    return 1 if "error" in r else 0
+
+
+_INBOX_TASK = {
+    "type": "object",
+    "properties": {
+        "task": {"type": "string"},
+        "priority": {"type": "string", "enum": ["hoch", "mittel", "niedrig"]},
+        "mine": {"type": "boolean"},
+        "owner": {"type": "string"},
+        "from": {"type": "string"},
+        "due": {"type": "string"},
+        "due_date": {"type": "string"},
+        "order": {"type": "integer"},
+        "existing_id": {"type": "string"},
+    },
+    "required": ["task", "priority", "mine", "owner", "from", "due", "due_date", "order",
+                 "existing_id"],
+    "additionalProperties": False,
+}
+
+INBOX_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string"},
+        "image_text": {"type": "string"},
+        "summary": {"type": "string"},
+        "tasks": {"type": "array", "items": _INBOX_TASK},
+    },
+    "required": ["title", "image_text", "summary", "tasks"],
+    "additionalProperties": False,
+}
+
+INBOX_SYSTEM = (
+    "Du bekommst eine Arbeitsanweisung, die Sam eingefuegt hat: meist eine E-Mail, "
+    "Chatnachricht oder To-do-Liste (oft von seinem Chef), als Text und/oder Screenshot. "
+    "Dazu bekommst du Sams bereits bekannte offene Aufgaben mit ihrer id. Antworte nur "
+    "mit JSON: {title, image_text, summary, tasks: [{task, priority, mine, owner, from, "
+    "due, due_date, order, existing_id}]}.\n"
+    "- title: kurzer Betreff (max. 8 Woerter), z. B. 'Mail Björn: Reports freischalten'.\n"
+    "- image_text: bei einem Bild der erkannte Text (auf das Wesentliche gekuerzt), sonst ''.\n"
+    "- summary: 1-2 Saetze fuer Sam: was neu ist, was schon bekannt war, in welcher "
+    "Reihenfolge er vorgehen soll.\n"
+    "- Jede Aufgabe aus der Nachricht genau einmal. task: klar, beginnt mit Verb, max. "
+    "15 Woerter. mine: true fuer Sams Aufgaben, false fuer andere (owner = Name). "
+    "from: Absender.\n"
+    "- existing_id: Ist die Aufgabe schon bekannt (dieselbe Sache, auch anders formuliert), "
+    "die id der bekannten Aufgabe, sonst ''. Lieber zuordnen als doppelt anlegen, aber "
+    "nur bei wirklich derselben Sache.\n"
+    "- order: Reihenfolge, in der Sam die Aufgaben dieser Nachricht erledigen soll (1 = "
+    "zuerst). Gibt die Nachricht eine vor (Nummerierung, 'zuerst', 'danach', 'am "
+    "wichtigsten'), uebernimm sie; sonst leite eine sinnvolle ab (Fristen, Abhaengigkeiten, "
+    "was der Absender betont). Aufgaben anderer: 0.\n"
+    "- priority: 'hoch' = dringend, nahe Frist, vom Chef klar gefordert oder ganz vorne "
+    "in der Reihenfolge; 'mittel' = normal; 'niedrig' = optional.\n"
+    "- due: Frist wie genannt, sonst ''. due_date: als YYYY-MM-DD, relative Angaben vom "
+    "Datum der Nachricht aus umrechnen ('bis Freitag' = naechster Freitag, 'naechste "
+    "Woche' = Freitag der Folgewoche, 'asap'/'heute' = Datum der Nachricht), sonst ''. "
+    "Hat eine bekannte Aufgabe noch keine Frist und die Nachricht nennt eine, setze sie."
+)
+
+
+def inbox_add(text: str, image: str | None, cfg: dict[str, Any] | None = None) -> dict:
+    import shutil as _sh
+    import memory
+    cfg = cfg or load_config()
+    text = (text or "").strip()
+    if not text and not image:
+        return {"error": "Nichts eingefügt"}
+    memory.INBOX_DIR.mkdir(parents=True, exist_ok=True)
+    now = datetime.now()
+    item_id = now.strftime("%Y%m%d-%H%M%S")
+    files = []
+    image_name = ""
+    if image:
+        src = Path(image)
+        image_name = f"{item_id}{src.suffix or '.png'}"
+        dest = memory.INBOX_DIR / image_name
+        _sh.copy2(src, dest)
+        files.append(dest)
+    known = memory.open_tasks(limit=80)
+    known_txt = "\n".join(
+        f"[{t['id']}] {t['task']}"
+        + (f" (von {t['from']})" if t.get("from") else "")
+        + (f" (Frist {t['due_date'] or t['due']})" if t.get("due_date") or t.get("due") else "")
+        + f" - aus {t['source_title']}" for t in known) or "(keine)"
+    background = _memory_context(text or "E-Mail Chef Aufgabe", passages=2)
+    user = (f"{_date_context(now, 'Die Nachricht')}{background}\n\n"
+            f"Bekannte offene Aufgaben:\n{known_txt}\n\n"
+            f"Eingefuegte Nachricht:\n{text or '(nur Bild)'}")
+    data = llm_chat(cfg, [{"role": "system", "content": INBOX_SYSTEM},
+                          {"role": "user", "content": user}],
+                    temperature=0.2, timeout=600, json_schema=INBOX_SCHEMA,
+                    files=files or None)
+    data = data if isinstance(data, dict) else {}
+    title = str(data.get("title") or "Nachricht").strip()[:80]
+    known_ids = {t["id"] for t in known}
+    tasks, listing, updated = [], [], 0
+    for it in data.get("tasks", []) or []:
+        if not isinstance(it, dict) or not str(it.get("task", "")).strip():
+            continue
+        prio = str(it.get("priority", "mittel")).lower()
+        prio = prio if prio in ("hoch", "mittel", "niedrig") else "mittel"
+        order = int(it.get("order") or 0)
+        due, due_date = str(it.get("due", "")).strip(), _norm_due_date(it.get("due_date"))
+        ex = str(it.get("existing_id", "")).strip()
+        if ex in known_ids:
+            changes = {"order": order or None, "confirmed_by": f"{item_id}:{title}"}
+            if due_date:
+                changes.update(due=due, due_date=due_date)
+            if prio == "hoch":
+                changes["priority"] = "hoch"
+            done_text = memory.update_task(ex, changes)
+            if done_text:
+                updated += 1
+                listing.append({"task": done_text, "status": "bekannt", "order": order,
+                                "due_date": due_date, "id": ex})
+                continue
+        entry = {"task": str(it["task"]).strip(), "priority": prio,
+                 "mine": bool(it.get("mine", True)),
+                 "owner": str(it.get("owner", "")).strip(),
+                 "from": str(it.get("from", "")).strip(),
+                 "due": due, "due_date": due_date, "order": order or None,
+                 "time": "", "done": False}
+        tasks.append(entry)
+        listing.append({"task": entry["task"], "status": "neu", "order": order,
+                        "due_date": due_date})
+    listing.sort(key=lambda x: (x["order"] or 999))
+    item = {"id": item_id, "created": now.isoformat(timespec="seconds"), "title": title,
+            "text": text, "image": image_name,
+            "image_text": str(data.get("image_text", "")).strip(),
+            "summary": str(data.get("summary", "")).strip(),
+            "tasks": tasks, "list": listing, "provider": str(cfg.get("llm_provider", "ollama"))}
+    _write_json(memory.INBOX_DIR / f"{item_id}.json", item)
+    return {"id": item_id, "title": title, "tasks": len(tasks),
+            "mine": sum(1 for t in tasks if t["mine"]), "updated": updated,
+            "summary": item["summary"], "list": listing}
+
+
+def cmd_inbox_add(args: argparse.Namespace) -> int:
+    text = args.text or ""
+    if args.text_file:
+        text = Path(args.text_file).read_text(encoding="utf-8")
+    try:
+        r = inbox_add(text, args.image or None)
+    except Exception as exc:  # noqa: BLE001
+        r = {"error": str(exc)[:300]}
+    print(json.dumps(r, ensure_ascii=False))
+    if "error" not in r and not args.no_learn:
+        try:  # remember who/what it was about (after the answer is out)
+            import memory
+            memory.sync()
+            memory.learn(f"inbox:{r['id']}")
+        except Exception as exc:  # noqa: BLE001
+            print(f"[inbox] learning skipped: {exc}", file=sys.stderr, flush=True)
+    return 1 if "error" in r else 0
+
+
+def cmd_memory_sync(args: argparse.Namespace) -> int:
+    import memory
+    try:
+        r = memory.sync()
+        learned = 0
+        if args.learn:
+            cfg = load_config()
+            for item_id in memory.unlearned_items()[: args.max_learn]:
+                try:
+                    memory.learn(item_id, cfg)
+                    learned += 1
+                except Exception as exc:  # noqa: BLE001 — keep going
+                    print(f"[memory] learn {item_id}: {exc}", file=sys.stderr, flush=True)
+        r["learned"] = learned
+        r["facts"] = len(memory.all_facts())
+    except Exception as exc:  # noqa: BLE001
+        r = {"error": str(exc)[:300]}
+    print(json.dumps(r, ensure_ascii=False))
+    return 1 if "error" in r else 0
+
+
+def cmd_memory_search(args: argparse.Namespace) -> int:
+    import memory
+    print(json.dumps({"facts": memory.relevant_facts(args.query, k=10),
+                      "hits": [{k: v for k, v in h.items() if k != "text"} | {"text": h["text"][:200]}
+                               for h in memory.search(args.query, k=args.k)]},
+                     ensure_ascii=False, indent=2))
+    return 0
+
+
 # ── listing ──────────────────────────────────────────────────────────────────
 
 def cmd_list(_args: argparse.Namespace) -> int:
@@ -1330,6 +2332,7 @@ def cmd_list(_args: argparse.Namespace) -> int:
             "source": meta.get("source", ""),
             "duration_seconds": meta.get("duration_seconds", 0),
             "kind": meta.get("kind", ""),
+            "folder": str(meta.get("folder", "") or ""),
             "recording": base == active,
             "transcribed": txt.exists() and prog.get("status") == "done",
             "transcribe_status": prog.get("status", ""),
@@ -1339,14 +2342,55 @@ def cmd_list(_args: argparse.Namespace) -> int:
                 or bool(_read_json(RECORDINGS_DIR / f"{base}.notes.json", []))
             ),
         })
-    print(json.dumps({"recordings": items, "active": active}))
+    # Folders: every folder a recording sits in, plus empty ones the user
+    # created in the GUI (kept in the config so they survive with 0 items).
+    folders = {normalize_folder(i["folder"]) for i in items if i["folder"]}
+    try:
+        folders |= {normalize_folder(f) for f in load_config().get("recorder_folders", [])}
+    except Exception:  # noqa: BLE001 — a broken config must not hide recordings
+        pass
+    # Every parent of a nested folder is a folder too ('Uni/VS' -> 'Uni').
+    for f in list(folders):
+        parts = f.split("/")
+        folders.update("/".join(parts[:i]) for i in range(1, len(parts)))
+    folders.discard("")
+    print(json.dumps({"recordings": items, "active": active,
+                      "folders": sorted(folders, key=str.casefold)}))
+    return 0
+
+
+def normalize_folder(path: str) -> str:
+    """'Uni / Verteilte Systeme/' -> 'Uni/Verteilte Systeme'. Folders nest
+    with '/'; empty segments and surrounding spaces are dropped."""
+    return "/".join(seg.strip() for seg in str(path).split("/") if seg.strip())
+
+
+def cmd_set_folder(args: argparse.Namespace) -> int:
+    """Put a recording into a folder ('' takes it out of any folder)."""
+    meta_path = RECORDINGS_DIR / f"{args.base}.meta.json"
+    if not meta_path.exists():
+        print(json.dumps({"error": "not_found", "base": args.base}))
+        return 1
+    folder = normalize_folder(args.folder or "")
+    if len(folder) > 200 or "\n" in folder:
+        print(json.dumps({"error": "bad_name", "base": args.base}))
+        return 1
+    meta = _read_json(meta_path, {})
+    meta["folder_source"] = "user"  # auto-organize leaves this choice alone
+    if folder:
+        meta["folder"] = folder
+    else:
+        meta.pop("folder", None)
+    _write_json(meta_path, meta)
+    print(json.dumps({"base": args.base, "folder": folder}))
     return 0
 
 
 def cmd_delete(args: argparse.Namespace) -> int:
     base = args.base
     for suffix in (".opus", ".meta.json", ".txt", ".progress.json",
-                   ".summary.md", ".notes.json", ".chapters.json", ".speakers.json"):
+                   ".summary.md", ".notes.json", ".chapters.json", ".speakers.json",
+                   ".tasks.json", ".chat.json", SEGMENTS_SUFFIX):
         (RECORDINGS_DIR / f"{base}{suffix}").unlink(missing_ok=True)
     print(json.dumps({"base": base, "status": "deleted"}))
     return 0
@@ -1408,6 +2452,8 @@ def main() -> int:
     s.set_defaults(func=cmd_chapters)
 
     s = sub.add_parser("rename-speaker")
+    s.add_argument("--no-propagate", action="store_true",
+                   help="don't name the same voice in other recordings")
     s.add_argument("base")
     s.add_argument("--old", required=True)
     s.add_argument("--new", required=True)
@@ -1425,8 +2471,51 @@ def main() -> int:
     s.set_defaults(func=cmd_reassign_speaker)
 
     s = sub.add_parser("diarize")
-    s.add_argument("base")
+    s.add_argument("base", nargs="?", default="")
+    s.add_argument("--all", action="store_true", help="every transcribed recording")
+    s.add_argument("--speakers", type=int, default=0,
+                   help="exact number of speakers if known (0 = detect)")
     s.set_defaults(func=cmd_diarize)
+
+    s = sub.add_parser("tasks")
+    s.add_argument("base")
+    s.set_defaults(func=cmd_tasks)
+
+    s = sub.add_parser("assistant")
+    s.add_argument("--question", required=True)
+    s.set_defaults(func=cmd_assistant)
+
+    s = sub.add_parser("task-ask")
+    s.add_argument("--input", required=True, help="JSON file: task, source, ref, question")
+    s.set_defaults(func=cmd_task_ask)
+
+    s = sub.add_parser("inbox-add")
+    s.add_argument("--text", default="")
+    s.add_argument("--text-file", default="")
+    s.add_argument("--image", default="")
+    s.add_argument("--no-learn", action="store_true")
+    s.set_defaults(func=cmd_inbox_add)
+
+    s = sub.add_parser("memory-sync")
+    s.add_argument("--learn", action="store_true", help="also distil facts from new sources")
+    s.add_argument("--max-learn", type=int, default=20)
+    s.set_defaults(func=cmd_memory_sync)
+
+    s = sub.add_parser("memory-search")
+    s.add_argument("query")
+    s.add_argument("-k", type=int, default=10)
+    s.set_defaults(func=cmd_memory_search)
+
+    s = sub.add_parser("organize")
+    s.add_argument("base", nargs="?", default="")
+    s.add_argument("--all", action="store_true", help="every recording")
+    s.add_argument("--force", action="store_true", help="also re-file recordings that have a folder")
+    s.set_defaults(func=cmd_organize)
+
+    s = sub.add_parser("set-folder")
+    s.add_argument("base")
+    s.add_argument("--folder", default="")
+    s.set_defaults(func=cmd_set_folder)
 
     s = sub.add_parser("delete")
     s.add_argument("base")
@@ -1437,7 +2526,7 @@ def main() -> int:
     # same total compute, but typing/browsing stays smooth while it grinds.
     # record-* stays at normal priority — dropping live capture is worse.
     if args.cmd in ("transcribe", "diarize", "summarize", "chapters",
-                    "ask", "import"):
+                    "ask", "import", "organize", "tasks", "memory-sync"):
         try:
             os.nice(10)
         except OSError:

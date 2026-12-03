@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        # Tests only need numpy; the heavy runtime stack (OpenVINO, Whisper,
+        # sherpa-onnx models) is not required and tests skip what's missing.
+        run: pip install numpy ruff
+      - name: Lint (pyflakes rules)
+        run: ruff check --select F dictation gui tests
+      - name: Shell syntax
+        run: for f in bin/*.sh; do bash -n "$f"; done
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v

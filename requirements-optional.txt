@@ -1,0 +1,8 @@
+# Optional: speaker recognition in recordings (no torch, models are
+# downloaded on first activation in the app).
+sherpa-onnx==1.13.3
+
+# Optional: semantic search for the assistant's memory (ONNX, no torch).
+# Without it the memory still works with full-text search; with Ollama,
+# `ollama pull bge-m3` is used instead and is even better.
+fastembed==0.9.1
