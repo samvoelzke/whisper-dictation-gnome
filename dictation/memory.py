@@ -72,9 +72,10 @@ zu zum zur zwar zwischen gibt mal schon gerade eben halt also okay genau eigentl
 
 # ── storage ─────────────────────────────────────────────────────────────────
 
-def connect() -> sqlite3.Connection:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(DB_PATH, timeout=30)
+def connect(db_path: Path | None = None) -> sqlite3.Connection:
+    path = Path(db_path or DB_PATH)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(path, timeout=30)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript("""
@@ -93,7 +94,13 @@ def connect() -> sqlite3.Connection:
         CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(
             subject, text, tokenize='unicode61 remove_diacritics 2');
         CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
+        CREATE TABLE IF NOT EXISTS forgotten(origin TEXT PRIMARY KEY, at TEXT);
     """)
+    cols = {r[1] for r in con.execute("PRAGMA table_info(facts)")}
+    if "origin" not in cols:
+        # origin = id of the fact on the machine that learned it (e.g. the
+        # Mac); NULL for facts this machine learned itself
+        con.execute("ALTER TABLE facts ADD COLUMN origin TEXT")
     return con
 
 
@@ -545,9 +552,69 @@ def relevant_facts(query: str, k: int = 15) -> list[dict]:
 def all_facts() -> list[dict]:
     con = connect()
     rows = [dict(r) for r in con.execute(
-        "SELECT id, subject, text, sources, updated FROM facts ORDER BY subject, id")]
+        "SELECT id, subject, text, sources, updated, origin FROM facts ORDER BY subject, id")]
     con.close()
     return rows
+
+
+# ── shared memory: facts from the other machines (via the hub) ──────────────
+
+def forgotten_origins(db_path: Path | None = None) -> set[str]:
+    path = Path(db_path or DB_PATH)
+    if not path.exists():
+        return set()
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
+    try:
+        return {r[0] for r in con.execute("SELECT origin FROM forgotten")}
+    except sqlite3.OperationalError:
+        return set()
+    finally:
+        con.close()
+
+
+def import_foreign_facts(entries: list[dict], db_path: Path | None = None) -> int:
+    """Mirror the facts other machines learned (the hub's memory/facts.json
+    minus our own) into this memory, so the assistant here knows them too.
+    Facts forgotten here stay forgotten; facts gone from the hub are removed.
+    Returns the number of changed rows."""
+    con = connect(db_path)
+    forgotten = {r[0] for r in con.execute("SELECT origin FROM forgotten")}
+    have = {r["origin"]: dict(r) for r in con.execute(
+        "SELECT id, subject, text, updated, origin FROM facts WHERE origin IS NOT NULL")}
+    seen: set[str] = set()
+    changed = 0
+    now = datetime.now().isoformat(timespec="seconds")
+    for e in entries:
+        origin = str(e.get("id") or "")
+        text = str(e.get("text") or "").strip()
+        subject = str(e.get("subject") or "").strip()[:60]
+        if not origin or not text or origin in forgotten:
+            continue
+        seen.add(origin)
+        row = have.get(origin)
+        if row and row["text"] == text and row["subject"] == subject:
+            continue
+        if row:
+            con.execute("UPDATE facts SET subject=?, text=?, updated=?, vec=NULL WHERE id=?",
+                        (subject, text, str(e.get("updated") or now), row["id"]))
+            con.execute("DELETE FROM facts_fts WHERE rowid=?", (row["id"],))
+            fid = row["id"]
+        else:
+            cur = con.execute("INSERT INTO facts(subject, text, sources, created, updated, origin) "
+                              "VALUES(?,?,?,?,?,?)",
+                              (subject, text, "hub", now, str(e.get("updated") or now), origin))
+            fid = cur.lastrowid
+        con.execute("INSERT INTO facts_fts(rowid, subject, text) VALUES(?,?,?)",
+                    (fid, subject, text))
+        changed += 1
+    for origin, row in have.items():
+        if origin not in seen:
+            con.execute("DELETE FROM facts WHERE id=?", (row["id"],))
+            con.execute("DELETE FROM facts_fts WHERE rowid=?", (row["id"],))
+            changed += 1
+    con.commit()
+    con.close()
+    return changed
 
 
 def export_facts(db_path: Path | None = None, id_prefix: str = "") -> bytes:
@@ -560,9 +627,13 @@ def export_facts(db_path: Path | None = None, id_prefix: str = "") -> bytes:
     con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
     try:
         rows = con.execute("SELECT id, subject, text, updated FROM facts "
-                           "ORDER BY subject, id").fetchall()
-    except sqlite3.OperationalError:
-        rows = []
+                           "WHERE origin IS NULL ORDER BY subject, id").fetchall()
+    except sqlite3.OperationalError:   # older database without the origin column
+        try:
+            rows = con.execute("SELECT id, subject, text, updated FROM facts "
+                               "ORDER BY subject, id").fetchall()
+        except sqlite3.OperationalError:
+            rows = []
     finally:
         con.close()
     data = [{"id": f"{id_prefix}{i}", "subject": s or "", "text": t or "", "updated": u or ""}
@@ -570,8 +641,27 @@ def export_facts(db_path: Path | None = None, id_prefix: str = "") -> bytes:
     return json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True).encode()
 
 
-def delete_fact(fid: int) -> None:
+def forget_origin(origin: str) -> None:
+    """Forget a fact by its id on the machine that learned it (forget_fact job
+    for a fact that is not ours: hide it here and in the shared view)."""
     con = connect()
+    con.execute("INSERT OR REPLACE INTO forgotten(origin, at) VALUES(?, ?)",
+                (origin, datetime.now().isoformat(timespec="seconds")))
+    for r in con.execute("SELECT id FROM facts WHERE origin=?", (origin,)).fetchall():
+        con.execute("DELETE FROM facts WHERE id=?", (r["id"],))
+        con.execute("DELETE FROM facts_fts WHERE rowid=?", (r["id"],))
+    con.commit()
+    con.close()
+
+
+def delete_fact(fid: int) -> None:
+    """Forget a fact. One that came from another machine is remembered as
+    forgotten, so the next import does not bring it back."""
+    con = connect()
+    row = con.execute("SELECT origin FROM facts WHERE id=?", (fid,)).fetchone()
+    if row and row["origin"]:
+        con.execute("INSERT OR REPLACE INTO forgotten(origin, at) VALUES(?, ?)",
+                    (row["origin"], datetime.now().isoformat(timespec="seconds")))
     con.execute("DELETE FROM facts WHERE id=?", (fid,))
     con.execute("DELETE FROM facts_fts WHERE rowid=?", (fid,))
     con.commit()
@@ -668,7 +758,9 @@ def learn(item_id: str, cfg: dict | None = None, llm=None) -> dict:
         if not text:
             continue
         fid = f.get("id")
-        if f.get("op") == "update" and isinstance(fid, int) and fid in known_ids:
+        foreign = isinstance(fid, int) and con.execute(
+            "SELECT 1 FROM facts WHERE id=? AND origin IS NOT NULL", (fid,)).fetchone()
+        if f.get("op") == "update" and isinstance(fid, int) and fid in known_ids and not foreign:
             row = con.execute("SELECT sources FROM facts WHERE id=?", (fid,)).fetchone()
             sources = sorted(set((row["sources"] or "").split(",")) | {item_id}) if row else [item_id]
             con.execute("UPDATE facts SET subject=?, text=?, sources=?, updated=?, vec=NULL "

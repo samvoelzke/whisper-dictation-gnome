@@ -1058,10 +1058,6 @@ class Worker:
                 kinds = ["transcribe"]
                 if llm_available(cfg):
                     kinds += ["post", "ask", *GLOBAL_KINDS]
-                    # the facts on the hub may be the Mac's: only delete when
-                    # the published list is ours
-                    if not facts_owner(_read_json(STATE_FILE, {}) or {}):
-                        kinds.remove("forget_fact")
                 job = client.claim(device_name(cfg), kinds, estimate_speed(cfg))
                 last_err = ""
             except HubError as exc:
@@ -1187,14 +1183,20 @@ class Worker:
                                         "--title", str(params.get("title") or "")], timeout=900)
                 result = {"answer": r.get("answer", "")}
             elif kind == "forget_fact":
-                raw = str(params.get("id") or "")
-                if not raw.startswith(FACT_ID_PREFIX):
-                    raise HubError("Fakt stammt von einem anderen Rechner")
-                try:
-                    fid = int(raw[len(FACT_ID_PREFIX):])
-                except ValueError as exc:
-                    raise HubError("ungültige Fakten-id") from exc
-                self._run_recorder(["memory-forget", "--id", str(fid)], timeout=120)
+                raw = str(params.get("id") or "").strip()
+                if not raw:
+                    raise HubError("Fakten-id fehlt")
+                if raw.startswith(FACT_ID_PREFIX):
+                    try:
+                        fid = int(raw[len(FACT_ID_PREFIX):])
+                    except ValueError as exc:
+                        raise HubError("ungültige Fakten-id") from exc
+                    self._run_recorder(["memory-forget", "--id", str(fid)], timeout=120)
+                else:
+                    # learned by another machine: forget it here and drop it
+                    # from the shared list (that machine removes it from its
+                    # own memory when it handles such a job itself)
+                    self._run_recorder(["memory-forget", "--origin", raw], timeout=120)
                 result = {}
             else:  # memory_learn
                 r = self._run_recorder(["memory-sync", "--learn"], timeout=3600)
@@ -1206,7 +1208,8 @@ class Worker:
                 return
             with SyncLock(wait=300):
                 st = engine.sync()
-            publish_facts(client, self.data, engine.state)
+            sync_facts(client, self.data, engine.state)
+            engine.save_state()
             log(f"Auftrag {job_id}: Ergebnisse hochgeladen {st}")
             client.done(job_id, post_done=True, result=result)
             log(f"Auftrag {job_id}: fertig")
@@ -1345,45 +1348,80 @@ def _facts_marker() -> dict:
     return _read_json(FACTS_MARKER, {}) or {}
 
 
-def facts_owner(state: dict) -> bool:
-    """Every machine keeps its own memory, but there is only one
-    memory/facts.json on the hub. This laptop publishes it only when nobody
-    else does (file absent/deleted, or the hub still has our last upload), so
-    it never fights the Mac over the file."""
-    remote = state.get("facts_remote") or {}
-    if not remote or remote.get("deleted"):
-        return True
-    return bool(remote.get("sha256")) and remote.get("sha256") == _facts_marker().get("sha256")
+def _facts_remote(client: Any, state: dict) -> dict:
+    """Latest known hub version of memory/facts.json ({} = not on the hub).
+    Older state files never recorded it: look it up once."""
+    if "facts_remote" not in state:
+        info: dict = {}
+        for f in client.changes(0).get("files", []):
+            if f.get("path") == FACTS_REL:
+                info = {"rev": int(f["rev"]), "sha256": f.get("sha256") or "",
+                        "deleted": bool(f.get("deleted"))}
+        state["facts_remote"] = info
+    r = state.get("facts_remote") or {}
+    return {} if not r or r.get("deleted") else r
 
 
-def publish_facts(client: Any, data_dir: Path | None = None,
-                  state: dict | None = None) -> bool:
-    """Publish the facts this laptop learned as memory/facts.json (read-only
-    view for the iPhone, same shape as the Mac's; ids carry a 'linux:' prefix
-    so a forget_fact job finds the right machine). Uploads only when the
-    export changed and this laptop owns the file. Returns True if uploaded."""
+def sync_facts(client: Any, data_dir: Path | None = None,
+               state: dict | None = None) -> bool:
+    """One shared memory across all machines. memory/facts.json on the hub
+    holds the facts every machine learned (the Mac's with numeric ids, this
+    laptop's as 'linux:<n>'). Each round: take over what the others learned
+    into the local memory (so the assistant here knows it), then publish the
+    merged list (theirs + ours) with If-Match, so nothing of theirs is lost.
+    Returns True if a new version was uploaded."""
     data_dir = Path(data_dir or DATA_DIR)
     db = data_dir / "memory.db"
     if not db.exists():
         return False
     state = state if state is not None else _read_json(STATE_FILE, {}) or {}
-    if not facts_owner(state):
-        return False
     try:
         import memory
-        data = memory.export_facts(db, id_prefix=FACT_ID_PREFIX)
+        remote = _facts_remote(client, state)
+        marker = _facts_marker()
+        foreign_path = CACHE_DIR / "hub-facts-foreign.json"
+        foreign = _read_json(foreign_path, []) or []
+        if remote and remote.get("sha256") != marker.get("sha256"):
+            # someone else changed the shared list: read it
+            tmp = CACHE_DIR / "hub-facts.download"
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            client.get_file(FACTS_REL, tmp)
+            try:
+                listed = json.loads(tmp.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                listed = []
+            finally:
+                tmp.unlink(missing_ok=True)
+            foreign = [e for e in listed if isinstance(e, dict)
+                       and not str(e.get("id", "")).startswith(FACT_ID_PREFIX)]
+            for e in foreign:
+                e["id"] = str(e.get("id", ""))
+            atomic_write(foreign_path, json.dumps(foreign, ensure_ascii=False))
+            n = memory.import_foreign_facts(foreign, db)
+            if n:
+                log(f"Gedächtnis: {n} Fakten von anderen Rechnern übernommen")
+        gone = memory.forgotten_origins(db)
+        own = json.loads(memory.export_facts(db, id_prefix=FACT_ID_PREFIX))
+        merged = [e for e in foreign if e.get("id") not in gone] + own
+        merged.sort(key=lambda e: (str(e.get("subject", "")).lower(), str(e.get("id", ""))))
+        data = json.dumps(merged, ensure_ascii=False, indent=2, sort_keys=True).encode()
+    except HubError:
+        raise
     except Exception as exc:  # noqa: BLE001 — never break the sync loop
-        log(f"Fakten: {exc}")
+        log(f"Gedächtnis: {exc}")
         return False
     sha = hashlib.sha256(data).hexdigest()
-    remote = state.get("facts_remote") or {}
-    if sha == _facts_marker().get("sha256") and remote.get("sha256") == sha:
+    if remote and remote.get("sha256") == sha:
+        if marker.get("sha256") != sha:
+            atomic_write(FACTS_MARKER, json.dumps({"sha256": sha, "rev": remote.get("rev")}))
         return False
-    if_match = int(remote["rev"]) if remote and not remote.get("deleted") else None
+    if not merged and not remote:
+        return False
     try:
-        rev = client.put_file(FACTS_REL, data, if_match)
+        rev = client.put_file(FACTS_REL, data, int(remote["rev"]) if remote else None)
     except ConflictError:
-        return False                  # someone else just wrote it: theirs now
+        state.pop("facts_remote", None)   # changed meanwhile: merge again next round
+        return False
     local = data_dir / FACTS_REL
     local.parent.mkdir(parents=True, exist_ok=True)
     atomic_write(local, data.decode())
@@ -1410,8 +1448,9 @@ def sync_loop(stop: threading.Event, data_dir: Path | None = None) -> None:
             last_err = ""
             engine = engine_from_config(cfg, data_dir)
             engine.load_state()
-            if publish_facts(engine.client, data_dir, engine.state):
-                log("Fakten veröffentlicht (memory/facts.json)")
+            if sync_facts(engine.client, data_dir, engine.state):
+                log("Gedächtnis geteilt (memory/facts.json)")
+                engine.save_state()
             # Long-poll: returns early as soon as the hub has something new;
             # local edits are picked up on the next pass (≤ 25 s).
             engine.load_state()

@@ -6916,14 +6916,18 @@ class AssistantView(Gtk.Box):
                 import sqlite3
                 con = sqlite3.connect(DATA_DIR / "memory.db")
                 con.row_factory = sqlite3.Row
+                cols = {r[1] for r in con.execute("PRAGMA table_info(facts)")}
                 facts = [dict(r) for r in con.execute(
-                    "SELECT id, subject, text FROM facts ORDER BY subject, id")]
+                    "SELECT id, subject, text, "
+                    + ("origin" if "origin" in cols else "NULL AS origin")
+                    + " FROM facts ORDER BY subject, id")]
                 con.close()
             except Exception:
                 pass
             cap = Gtk.Label(
                 label=(f"{len(facts)} gemerkte Fakten. Die KI lernt sie aus jeder neuen "
                        "Aufnahme und Nachricht und nutzt nur die passenden pro Frage. "
+                       "Mit dem Heimserver teilen alle Rechner ein Gedächtnis. "
                        "Falsches einfach löschen.") if facts else
                 "Noch nichts gemerkt. Mit ⟳ lernt die KI aus deinen bisherigen "
                 "Aufnahmen und Nachrichten.", xalign=0, wrap=True)
@@ -6939,6 +6943,8 @@ class AssistantView(Gtk.Box):
                     box.append(g)
                 row = Adw.ActionRow(title=GLib.markup_escape_text(f["text"]))
                 row.set_title_lines(0)
+                if f.get("origin"):
+                    row.set_subtitle("von einem anderen Rechner (über den Heimserver)")
                 rm = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER)
                 rm.add_css_class("flat")
                 rm.set_tooltip_text("Vergessen")
@@ -6948,12 +6954,8 @@ class AssistantView(Gtk.Box):
 
         def forget(fid: int):
             try:
-                import sqlite3
-                con = sqlite3.connect(DATA_DIR / "memory.db")
-                con.execute("DELETE FROM facts WHERE id=?", (fid,))
-                con.execute("DELETE FROM facts_fts WHERE rowid=?", (fid,))
-                con.commit()
-                con.close()
+                import memory
+                memory.delete_fact(int(fid))   # also keeps shared facts forgotten
             except Exception as exc:
                 self._toast(f"Löschen fehlgeschlagen: {exc}")
             load()

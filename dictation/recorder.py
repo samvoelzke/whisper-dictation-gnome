@@ -2505,8 +2505,12 @@ def cmd_memory_sync(args: argparse.Namespace) -> int:
 
 def cmd_memory_forget(args: argparse.Namespace) -> int:
     import memory
-    memory.delete_fact(int(args.id))
-    print(json.dumps({"forgotten": int(args.id), "facts": len(memory.all_facts())}))
+    if args.origin:
+        memory.forget_origin(args.origin)
+    else:
+        memory.delete_fact(int(args.id))
+    print(json.dumps({"forgotten": args.origin or int(args.id),
+                      "facts": len(memory.all_facts())}))
     return 0
 
 
@@ -2705,7 +2709,9 @@ def main() -> int:
     s.set_defaults(func=cmd_task_ask)
 
     s = sub.add_parser("memory-forget")
-    s.add_argument("--id", type=int, required=True)
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument("--id", type=int, help="eigener Fakt (Nummer hier)")
+    g.add_argument("--origin", default="", help="Fakt eines anderen Rechners (seine id)")
     s.set_defaults(func=cmd_memory_forget)
 
     s = sub.add_parser("inbox-add")

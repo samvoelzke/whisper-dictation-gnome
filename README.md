@@ -113,9 +113,13 @@ angelegt; ohne systemd startet die App ihn als Prozess). Er
 - **beantwortet globale Aufträge** (mit Claude-CLI oder Ollama): `assistant`, `inbox`,
   `task_ask`, `forget_fact`, `memory_learn` (siehe API.md, „Global jobs“), damit
   Assistent, Mail-Einfügen und Aufgaben-KI auf dem iPhone auch laufen, wenn nur der
-  Laptop an ist. Die gelernten Fakten veröffentlicht er als `memory/facts.json`
-  (ids mit `linux:`-Präfix) – aber nur, wenn kein anderer Rechner (der Mac) die Datei
-  pflegt; jeder Rechner hat sein eigenes Gedächtnis.
+  Laptop an ist. - **teilt das Gedächtnis**: `memory/facts.json` auf dem Heimserver ist die gemeinsame
+  Liste aller gelernten Fakten (Mac: Zahlen-ids, Laptop: `linux:<n>`). Der Laptop übernimmt
+  die Fakten der anderen Rechner in sein Gedächtnis und lädt die zusammengeführte Liste
+  (deren + seine) mit If-Match hoch, ohne fremde Einträge zu verlieren. Vergessene
+  fremde Fakten bleiben vergessen. Aufnahmen, Aufgaben, Assistent-Verlauf und eingefügte
+  Nachrichten liegen ohnehin auf dem Heimserver; der Suchindex (`memory.db`) baut sich
+  auf jedem Rechner daraus selbst auf.
 
 Weitere Befehle: `bin/whisper-hub.sh status | sync | worker | unpair`, und
 `bin/whisper-hub.sh selftest`: echter Ende-zu-Ende-Test (kurze Aufnahme kopieren,

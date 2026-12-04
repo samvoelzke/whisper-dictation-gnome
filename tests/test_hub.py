@@ -496,12 +496,12 @@ class TestGlobalJobs(SyncTestBase):
         self.assertEqual(self.calls[0][:3], ["task-ask", "--task-id", "rec:20261203-1_X#2"])
         self.assertEqual(self.fake.done_calls[0][2], {"answer": "So geht's"})
 
-    def test_forget_fact_only_for_own_ids(self):
+    def test_forget_fact_own_and_foreign(self):
         self.run_job("forget_fact", {"id": "linux:5"})
         self.assertEqual(self.calls[0], ["memory-forget", "--id", "5"])
-        self.run_job("forget_fact", {"id": "12"})           # the Mac's fact
-        self.assertEqual(len(self.calls), 1)
-        self.assertEqual(len(self.fake.fail_calls), 1)
+        self.run_job("forget_fact", {"id": "12"})           # learned on the Mac
+        self.assertEqual(self.calls[1], ["memory-forget", "--origin", "12"])
+        self.assertEqual(len(self.fake.done_calls), 2)
 
     def test_memory_learn_reports_count(self):
         self.answers["memory-sync"] = {"facts": 4}
@@ -510,33 +510,85 @@ class TestGlobalJobs(SyncTestBase):
         self.assertEqual(self.fake.done_calls[0][2], {"facts": 4})
 
     def _facts_db(self):
-        import sqlite3
-        con = sqlite3.connect(self.data / "memory.db")
-        con.execute("CREATE TABLE facts(id INTEGER PRIMARY KEY, subject TEXT, text TEXT, "
-                    "sources TEXT, created TEXT, updated TEXT, hits INTEGER, vec BLOB)")
+        sys.path.insert(0, str(ROOT / "dictation"))
+        import memory
+        con = memory.connect(self.data / "memory.db")
         con.execute("INSERT INTO facts(subject, text, updated) VALUES('Björn', "
                     "'Björn ist der Chef.', '2026-12-04')")
         con.commit()
         con.close()
+        return memory
 
-    def test_publish_facts_when_nobody_else_does(self):
+    def shared(self):
+        return json.loads(self.fake.data["memory/facts.json"])
+
+    def test_first_publish(self):
         self._facts_db()
         state = {}
-        self.assertTrue(hub.publish_facts(self.fake, self.data, state))
-        facts = json.loads(self.fake.data["memory/facts.json"])
-        self.assertEqual(facts, [{"id": "linux:1", "subject": "Björn",
-                                  "text": "Björn ist der Chef.", "updated": "2026-12-04"}])
-        self.assertTrue(hub.facts_owner(state))
-        self.assertFalse(hub.publish_facts(self.fake, self.data, state))  # unchanged
+        self.assertTrue(hub.sync_facts(self.fake, self.data, state))
+        self.assertEqual(self.shared(), [{"id": "linux:1", "subject": "Björn",
+                                          "text": "Björn ist der Chef.", "updated": "2026-12-04"}])
+        self.assertFalse(hub.sync_facts(self.fake, self.data, state))  # unchanged
 
-    def test_publish_facts_leaves_the_macs_file_alone(self):
+    def test_merges_with_the_macs_facts_and_learns_them(self):
+        memory = self._facts_db()
+        self.fake.write("memory/facts.json", json.dumps(
+            [{"id": "3", "subject": "Kunde", "text": "Praxis Weber ist Kunde.",
+              "updated": "2026-12-01"}]).encode())
+        state = {}
+        self.assertTrue(hub.sync_facts(self.fake, self.data, state))
+        ids = [e["id"] for e in self.shared()]
+        self.assertEqual(sorted(ids), ["3", "linux:1"])
+        # the Mac's fact is now part of the local memory, ours stays ours
+        con = memory.connect(self.data / "memory.db")
+        rows = {r["text"]: r["origin"] for r in con.execute("SELECT text, origin FROM facts")}
+        con.close()
+        self.assertEqual(rows, {"Björn ist der Chef.": None, "Praxis Weber ist Kunde.": "3"})
+        # export only contains our own facts (no echo of the Mac's)
+        own = json.loads(memory.export_facts(self.data / "memory.db", "linux:"))
+        self.assertEqual([e["id"] for e in own], ["linux:1"])
+
+    def test_mac_overwrites_then_merge_again(self):
         self._facts_db()
-        rev = self.fake.write("memory/facts.json", b'[{"id": "3"}]')
-        state = {"facts_remote": {"rev": rev, "sha256": self.fake.rows["memory/facts.json"]["sha256"],
-                                  "deleted": False}}
-        self.assertFalse(hub.facts_owner(state))
-        self.assertFalse(hub.publish_facts(self.fake, self.data, state))
-        self.assertEqual(self.fake.data["memory/facts.json"], b'[{"id": "3"}]')
+        state = {}
+        hub.sync_facts(self.fake, self.data, state)
+        # the Mac exports only its own list
+        rev = self.fake.write("memory/facts.json", json.dumps(
+            [{"id": "7", "subject": "X", "text": "Neu vom Mac.", "updated": "u"}]).encode())
+        state["facts_remote"] = {"rev": rev, "sha256": self.fake.rows["memory/facts.json"]["sha256"],
+                                 "deleted": False}
+        self.assertTrue(hub.sync_facts(self.fake, self.data, state))
+        self.assertEqual(sorted(e["id"] for e in self.shared()), ["7", "linux:1"])
+
+    def test_forgotten_foreign_fact_stays_out(self):
+        memory = self._facts_db()
+        self.fake.write("memory/facts.json", json.dumps(
+            [{"id": "3", "subject": "K", "text": "Falsch.", "updated": "u"}]).encode())
+        state = {}
+        hub.sync_facts(self.fake, self.data, state)
+        with mock.patch.object(memory, "DB_PATH", self.data / "memory.db"):
+            memory.forget_origin("3")
+        hub.sync_facts(self.fake, self.data, state)
+        self.assertEqual([e["id"] for e in self.shared()], ["linux:1"])
+        con = memory.connect(self.data / "memory.db")
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM facts WHERE origin='3'").fetchone()[0], 0)
+        con.close()
+
+    def test_concurrent_change_is_not_overwritten(self):
+        self._facts_db()
+        state = {}
+        hub.sync_facts(self.fake, self.data, state)
+        self.fake.before_put = lambda: self.fake.write("memory/facts.json", b'[{"id": "9"}]')
+        con_path = self.data / "memory.db"
+        import sqlite3
+        c = sqlite3.connect(con_path)
+        c.execute("INSERT INTO facts(subject, text, updated) VALUES('A','Neu.','x')")
+        c.commit()
+        c.close()
+        self.assertFalse(hub.sync_facts(self.fake, self.data, state))
+        self.assertEqual(self.fake.data["memory/facts.json"], b'[{"id": "9"}]')
+        self.assertTrue(hub.sync_facts(self.fake, self.data, state))   # next round merges
+        self.assertIn("9", [e["id"] for e in self.shared()])
 
 
 if __name__ == "__main__":
