@@ -417,5 +417,127 @@ class TestPinning(unittest.TestCase):
         self.assertEqual(c.health()["version"], "test")
 
 
+class FakeJobHub(FakeHub):
+    """FakeHub plus the job endpoints the worker uses."""
+
+    def __init__(self):
+        super().__init__()
+        self.done_calls: list[tuple[int, bool, object]] = []
+        self.fail_calls: list[tuple[int, str]] = []
+
+    def done(self, job_id, post_done=False, result=None):
+        self.done_calls.append((job_id, post_done, result))
+
+    def fail(self, job_id, error):
+        self.fail_calls.append((job_id, error))
+
+    def progress(self, job_id, **fields):
+        pass
+
+    def get_file(self, path, dest: Path) -> str:
+        if path not in self.data:
+            raise hub.HubError("not found", 404)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(self.data[path])
+        return hashlib.sha256(self.data[path]).hexdigest()
+
+
+class TestGlobalJobs(SyncTestBase):
+    """assistant / inbox / task_ask / forget_fact / memory_learn on Linux."""
+
+    def setUp(self):
+        super().setUp()
+        self.fake = FakeJobHub()
+        for name, value in (("STATE_FILE", self.state), ("CACHE_DIR", self.tmp / "cache"),
+                            ("FACTS_MARKER", self.tmp / "cache" / "hub-facts.json"),
+                            ("JOBS_DIR", self.tmp / "jobs")):
+            mock.patch.object(hub, name, value).start()
+        self.calls: list[list[str]] = []
+        self.answers: dict[str, dict] = {}
+
+        def fake_run(worker, args, timeout=0):
+            self.calls.append(list(args))
+            return self.answers.get(args[0], {})
+        mock.patch.object(hub.Worker, "_run_recorder", fake_run).start()
+        mock.patch.object(hub.Worker, "_learn_later", lambda self: None).start()
+        self.worker = hub.Worker(data_dir=self.data)
+
+    def run_job(self, kind, params):
+        self.worker.handle(self.fake, {"id": 7, "kind": kind, "base": "", "params": params},
+                           {"hub_enabled": True})
+
+    def test_assistant_reports_entry(self):
+        entry = {"q": "Was steht an?", "a": "Reports [Q1]", "sources": [], "at": "x"}
+        self.answers["assistant"] = dict(entry, extra=1)
+        self.run_job("assistant", {"question": "Was steht an?"})
+        self.assertEqual(self.calls[0], ["assistant", "--question", "Was steht an?"])
+        self.assertEqual(self.fake.done_calls, [(7, True, {"entry": entry})])
+
+    def test_inbox_downloads_image_and_reports_result(self):
+        self.fake.write("inbox/uploads/abc.png", b"PNG")
+        self.answers["inbox-add"] = {"id": "1", "title": "Mail", "mine": 2, "updated": 1,
+                                     "summary": "s", "list": [], "tasks": 2}
+        self.run_job("inbox", {"text": "Hallo", "image": "inbox/uploads/abc.png"})
+        args = self.calls[0]
+        self.assertIn("--image", args)
+        self.assertEqual(self.fake.done_calls[0][2],
+                         {"id": "1", "title": "Mail", "mine": 2, "updated": 1,
+                          "summary": "s", "list": []})
+        self.assertFalse(Path(args[args.index("--image") + 1]).exists())  # temp removed
+
+    def test_inbox_rejects_paths_outside_inbox(self):
+        self.run_job("inbox", {"text": "", "image": "../etc/passwd"})
+        self.assertEqual(self.fake.done_calls, [])
+        self.assertEqual(len(self.fake.fail_calls), 1)
+
+    def test_task_ask_passes_id(self):
+        self.answers["task-ask"] = {"answer": "So geht's"}
+        self.run_job("task_ask", {"task": "rec:20261203-1_X#2", "question": "Wie?", "title": "T"})
+        self.assertEqual(self.calls[0][:3], ["task-ask", "--task-id", "rec:20261203-1_X#2"])
+        self.assertEqual(self.fake.done_calls[0][2], {"answer": "So geht's"})
+
+    def test_forget_fact_only_for_own_ids(self):
+        self.run_job("forget_fact", {"id": "linux:5"})
+        self.assertEqual(self.calls[0], ["memory-forget", "--id", "5"])
+        self.run_job("forget_fact", {"id": "12"})           # the Mac's fact
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(self.fake.fail_calls), 1)
+
+    def test_memory_learn_reports_count(self):
+        self.answers["memory-sync"] = {"facts": 4}
+        self.run_job("memory_learn", {})
+        self.assertEqual(self.calls[0][:2], ["memory-sync", "--learn"])
+        self.assertEqual(self.fake.done_calls[0][2], {"facts": 4})
+
+    def _facts_db(self):
+        import sqlite3
+        con = sqlite3.connect(self.data / "memory.db")
+        con.execute("CREATE TABLE facts(id INTEGER PRIMARY KEY, subject TEXT, text TEXT, "
+                    "sources TEXT, created TEXT, updated TEXT, hits INTEGER, vec BLOB)")
+        con.execute("INSERT INTO facts(subject, text, updated) VALUES('Björn', "
+                    "'Björn ist der Chef.', '2026-12-04')")
+        con.commit()
+        con.close()
+
+    def test_publish_facts_when_nobody_else_does(self):
+        self._facts_db()
+        state = {}
+        self.assertTrue(hub.publish_facts(self.fake, self.data, state))
+        facts = json.loads(self.fake.data["memory/facts.json"])
+        self.assertEqual(facts, [{"id": "linux:1", "subject": "Björn",
+                                  "text": "Björn ist der Chef.", "updated": "2026-12-04"}])
+        self.assertTrue(hub.facts_owner(state))
+        self.assertFalse(hub.publish_facts(self.fake, self.data, state))  # unchanged
+
+    def test_publish_facts_leaves_the_macs_file_alone(self):
+        self._facts_db()
+        rev = self.fake.write("memory/facts.json", b'[{"id": "3"}]')
+        state = {"facts_remote": {"rev": rev, "sha256": self.fake.rows["memory/facts.json"]["sha256"],
+                                  "deleted": False}}
+        self.assertFalse(hub.facts_owner(state))
+        self.assertFalse(hub.publish_facts(self.fake, self.data, state))
+        self.assertEqual(self.fake.data["memory/facts.json"], b'[{"id": "3"}]')
+
+
 if __name__ == "__main__":
     unittest.main()

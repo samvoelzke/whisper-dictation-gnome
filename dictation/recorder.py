@@ -2274,10 +2274,44 @@ def task_answer(payload: dict, cfg: dict[str, Any] | None = None) -> dict:
     return {"answer": str(answer).strip()}
 
 
+def task_ask_by_id(task_id: str, question: str, title: str = "",
+                   cfg: dict[str, Any] | None = None) -> dict:
+    """Answer a question about the task with this id ('rec:<base>#3',
+    'inbox:<id>#0', 'manual#2') and append the Q&A to the task's chat."""
+    import memory
+    prefix, _, idx = task_id.rpartition("#")
+    for pfx, src_title, _path, data in memory._task_sources():
+        if pfx != prefix:
+            continue
+        try:
+            task = data.get("tasks", [])[int(idx)]
+        except (ValueError, IndexError):
+            break
+        if prefix.startswith("rec:"):
+            source, ref = "recording", prefix[4:]
+            src_title = str(_read_json(RECORDINGS_DIR / f"{ref}.meta.json", {}).get("title", ref))
+        elif prefix.startswith("inbox:"):
+            source, ref = "inbox", prefix[6:]
+        else:
+            source, ref = "manual", ""
+        answer = task_answer({"task": task, "source": source, "ref": ref, "title": src_title,
+                              "question": question,
+                              "history": (task.get("chat") or [])[-4:]}, cfg)["answer"]
+        chat = list(task.get("chat") or []) + [
+            {"q": question, "title": title, "a": answer,
+             "at": datetime.now().isoformat(timespec="seconds")}]
+        memory.update_task(task_id, {"chat": chat})
+        return {"answer": answer}
+    return {"error": f"Aufgabe {task_id} nicht gefunden"}
+
+
 def cmd_task_ask(args: argparse.Namespace) -> int:
     try:
-        payload = json.loads(Path(args.input).read_text(encoding="utf-8"))
-        r = task_answer(payload)
+        if args.task_id:
+            r = task_ask_by_id(args.task_id, args.question, args.title)
+        else:
+            payload = json.loads(Path(args.input).read_text(encoding="utf-8"))
+            r = task_answer(payload)
     except Exception as exc:  # noqa: BLE001
         r = {"error": str(exc)[:300]}
     print(json.dumps(r, ensure_ascii=False))
@@ -2469,6 +2503,13 @@ def cmd_memory_sync(args: argparse.Namespace) -> int:
     return 1 if "error" in r else 0
 
 
+def cmd_memory_forget(args: argparse.Namespace) -> int:
+    import memory
+    memory.delete_fact(int(args.id))
+    print(json.dumps({"forgotten": int(args.id), "facts": len(memory.all_facts())}))
+    return 0
+
+
 def cmd_memory_search(args: argparse.Namespace) -> int:
     import memory
     print(json.dumps({"facts": memory.relevant_facts(args.query, k=10),
@@ -2657,8 +2698,15 @@ def main() -> int:
     s.set_defaults(func=cmd_assistant)
 
     s = sub.add_parser("task-ask")
-    s.add_argument("--input", required=True, help="JSON file: task, source, ref, question")
+    s.add_argument("--input", default="", help="JSON file: task, source, ref, question")
+    s.add_argument("--task-id", default="", help="or: task id, answer is saved to its chat")
+    s.add_argument("--question", default="")
+    s.add_argument("--title", default="")
     s.set_defaults(func=cmd_task_ask)
+
+    s = sub.add_parser("memory-forget")
+    s.add_argument("--id", type=int, required=True)
+    s.set_defaults(func=cmd_memory_forget)
 
     s = sub.add_parser("inbox-add")
     s.add_argument("--text", default="")

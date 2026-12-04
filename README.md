@@ -110,7 +110,16 @@ angelegt; ohne systemd startet die App ihn als Prozess). Er
   konfigurierten Whisper-Backend. Mit Claude-CLI oder Ollama übernimmt er auch
   Nachbearbeitung (Titel, Kapitel, Notiz, Aufgaben) und Fragen zu Aufnahmen.
 
-Weitere Befehle: `bin/whisper-hub.sh status | sync | worker | unpair`.
+- **beantwortet globale Aufträge** (mit Claude-CLI oder Ollama): `assistant`, `inbox`,
+  `task_ask`, `forget_fact`, `memory_learn` (siehe API.md, „Global jobs“), damit
+  Assistent, Mail-Einfügen und Aufgaben-KI auf dem iPhone auch laufen, wenn nur der
+  Laptop an ist. Die gelernten Fakten veröffentlicht er als `memory/facts.json`
+  (ids mit `linux:`-Präfix) – aber nur, wenn kein anderer Rechner (der Mac) die Datei
+  pflegt; jeder Rechner hat sein eigenes Gedächtnis.
+
+Weitere Befehle: `bin/whisper-hub.sh status | sync | worker | unpair`, und
+`bin/whisper-hub.sh selftest`: echter Ende-zu-Ende-Test (kurze Aufnahme kopieren,
+hochladen, Transkription über den Hub, Ergebnis prüfen, alles wieder löschen).
 Entkoppeln löscht Token und Einstellungen auf dem Laptop; den Zugang auf dem NAS
 sperrt `docker exec whisper-hub hub revoke "Linux-Laptop"`.
 
@@ -137,6 +146,8 @@ Config file: `~/.config/whisper-dictation/config.json` (see `dictation/config.ex
 | `ollama_postprocess` | `false` | Clean up the text with a local Ollama model |
 | `ollama_model` | `qwen2.5:7b` | Ollama model to use |
 | `ollama_host` | `http://localhost:11434` | Ollama API URL |
+| `user_name` | `""` | Your name in AI prompts (empty = first name of the system account) |
+| `user_about` | `""` | Optional short self-description for the AI |
 
 Dictionary, dictation modes, snippets, the long-form recorder and speaker recognition are documented in [README-GNOME.md](README-GNOME.md).
 

@@ -550,6 +550,26 @@ def all_facts() -> list[dict]:
     return rows
 
 
+def export_facts(db_path: Path | None = None, id_prefix: str = "") -> bytes:
+    """The learned facts as the hub's read-only view memory/facts.json:
+    [{"id","subject","text","updated"}] (same shape the Mac publishes).
+    Reads the database without creating it."""
+    path = Path(db_path or DB_PATH)
+    if not path.exists():
+        return b"[]"
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
+    try:
+        rows = con.execute("SELECT id, subject, text, updated FROM facts "
+                           "ORDER BY subject, id").fetchall()
+    except sqlite3.OperationalError:
+        rows = []
+    finally:
+        con.close()
+    data = [{"id": f"{id_prefix}{i}", "subject": s or "", "text": t or "", "updated": u or ""}
+            for i, s, t, u in rows]
+    return json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True).encode()
+
+
 def delete_fact(fid: int) -> None:
     con = connect()
     con.execute("DELETE FROM facts WHERE id=?", (fid,))

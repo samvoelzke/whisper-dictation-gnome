@@ -416,8 +416,11 @@ class HubClient:
     def progress(self, job_id: int, **fields: Any) -> None:
         self._json("POST", f"/jobs/{int(job_id)}/progress", fields)
 
-    def done(self, job_id: int, post_done: bool = False) -> None:
-        self._json("POST", f"/jobs/{int(job_id)}/done", {"post_done": bool(post_done)})
+    def done(self, job_id: int, post_done: bool = False, result: dict | None = None) -> None:
+        body: dict[str, Any] = {"post_done": bool(post_done)}
+        if result is not None:
+            body["result"] = result
+        self._json("POST", f"/jobs/{int(job_id)}/done", body)
 
     def fail(self, job_id: int, error: str) -> None:
         self._json("POST", f"/jobs/{int(job_id)}/fail", {"error": str(error)[:500]})
@@ -692,6 +695,10 @@ class SyncEngine:
             files = res.get("files", [])
             for f in files:
                 path = str(f.get("path", ""))
+                if path == "memory/facts.json":
+                    self.state["facts_remote"] = {"rev": int(f["rev"]),
+                                                  "sha256": f.get("sha256") or "",
+                                                  "deleted": bool(f.get("deleted"))}
                 if is_synced_path(path):
                     remote[path] = {"rev": int(f["rev"]), "sha256": f.get("sha256") or "",
                                     "deleted": bool(f.get("deleted"))}
@@ -945,6 +952,10 @@ def sync_once(cfg: dict | None = None, data_dir: Path | None = None, wait: float
 
 # ── worker ───────────────────────────────────────────────────────────────────
 
+# Library-wide jobs (base = ""), answered by a worker with an LLM; see API.md.
+GLOBAL_KINDS = ("assistant", "inbox", "task_ask", "forget_fact", "memory_learn")
+FACTS_REL = "memory/facts.json"
+
 _llm_cache: dict[str, Any] = {}
 
 
@@ -1044,7 +1055,13 @@ class Worker:
                 continue
             try:
                 client = client_from_config(cfg)
-                kinds = ["transcribe"] + (["post", "ask"] if llm_available(cfg) else [])
+                kinds = ["transcribe"]
+                if llm_available(cfg):
+                    kinds += ["post", "ask", *GLOBAL_KINDS]
+                    # the facts on the hub may be the Mac's: only delete when
+                    # the published list is ours
+                    if not facts_owner(_read_json(STATE_FILE, {}) or {}):
+                        kinds.remove("forget_fact")
                 job = client.claim(device_name(cfg), kinds, estimate_speed(cfg))
                 last_err = ""
             except HubError as exc:
@@ -1066,8 +1083,11 @@ class Worker:
 
     # -- one job ------------------------------------------------------------------
     def handle(self, client: HubClient, job: dict, cfg: dict) -> None:
-        job_id, kind, base = int(job["id"]), str(job["kind"]), str(job["base"])
-        if "/" in base or base.startswith("."):
+        job_id, kind, base = int(job["id"]), str(job["kind"]), str(job.get("base") or "")
+        if kind in GLOBAL_KINDS:
+            self.handle_global(client, job, cfg)
+            return
+        if not base or "/" in base or base.startswith("."):
             client.fail(job_id, "bad base")
             return
         log(f"Auftrag {job_id}: {kind} {base}")
@@ -1112,10 +1132,110 @@ class Worker:
                 with contextlib.suppress(HubError):
                     client.fail(job_id, str(exc))
 
+    # -- library-wide jobs ---------------------------------------------------------
+    def handle_global(self, client: HubClient, job: dict, cfg: dict) -> None:
+        """assistant / inbox / task_ask / forget_fact / memory_learn: sync the
+        whole library first (the answer needs every transcript and task), run
+        the matching recorder command, upload what changed, then report the
+        result in `done` (format: hub/API.md, "Global jobs")."""
+        job_id, kind = int(job["id"]), str(job["kind"])
+        params = job.get("params") or {}
+        log(f"Auftrag {job_id}: {kind}")
+        self.lease_lost = False
+        engine = SyncEngine(client, self.data, hub_id=hub_id(cfg))
+        hb_stop = threading.Event()
+        hb = threading.Thread(target=self._heartbeat, args=(client, job_id, "", hb_stop),
+                              daemon=True)
+        tmp_image: Path | None = None
+        try:
+            hb.start()
+            with SyncLock(wait=300) as got:
+                if not got:
+                    raise HubError("Abgleich blockiert")
+                engine.sync()
+            if kind == "assistant":
+                question = str(params.get("question") or "").strip()
+                if not question:
+                    raise HubError("leere Frage")
+                entry = self._run_recorder(["assistant", "--question", question], timeout=900)
+                result: dict = {"entry": {k: entry.get(k) for k in ("q", "a", "sources", "at")}}
+            elif kind == "inbox":
+                args = ["inbox-add", "--no-learn"]
+                text = str(params.get("text") or "")
+                tmp_text = CACHE_DIR / f"hub-inbox-{job_id}.txt"
+                CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                tmp_text.write_text(text, encoding="utf-8")
+                args += ["--text-file", str(tmp_text)]
+                image = str(params.get("image") or "")
+                if image:
+                    if not image.startswith("inbox/") or ".." in image.split("/"):
+                        raise HubError("ungültiger Bildpfad")
+                    tmp_image = CACHE_DIR / f"hub-inbox-{job_id}{Path(image).suffix or '.png'}"
+                    client.get_file(image, tmp_image)
+                    args += ["--image", str(tmp_image)]
+                try:
+                    r = self._run_recorder(args, timeout=900)
+                finally:
+                    tmp_text.unlink(missing_ok=True)
+                result = {k: r.get(k) for k in ("id", "title", "mine", "updated", "summary", "list")}
+            elif kind == "task_ask":
+                task_id = str(params.get("task") or "")
+                question = str(params.get("question") or "").strip()
+                if not task_id or not question:
+                    raise HubError("Aufgabe oder Frage fehlt")
+                r = self._run_recorder(["task-ask", "--task-id", task_id, "--question", question,
+                                        "--title", str(params.get("title") or "")], timeout=900)
+                result = {"answer": r.get("answer", "")}
+            elif kind == "forget_fact":
+                raw = str(params.get("id") or "")
+                if not raw.startswith(FACT_ID_PREFIX):
+                    raise HubError("Fakt stammt von einem anderen Rechner")
+                try:
+                    fid = int(raw[len(FACT_ID_PREFIX):])
+                except ValueError as exc:
+                    raise HubError("ungültige Fakten-id") from exc
+                self._run_recorder(["memory-forget", "--id", str(fid)], timeout=120)
+                result = {}
+            else:  # memory_learn
+                r = self._run_recorder(["memory-sync", "--learn"], timeout=3600)
+                result = {"facts": int(r.get("facts") or 0)}
+            hb_stop.set()
+            hb.join(timeout=30)
+            if self.lease_lost:
+                log(f"Auftrag {job_id}: Lease verloren – Ergebnis verworfen")
+                return
+            with SyncLock(wait=300):
+                st = engine.sync()
+            publish_facts(client, self.data, engine.state)
+            log(f"Auftrag {job_id}: Ergebnisse hochgeladen {st}")
+            client.done(job_id, post_done=True, result=result)
+            log(f"Auftrag {job_id}: fertig")
+            if kind == "inbox":
+                self._learn_later()
+        except Exception as exc:  # noqa: BLE001 — report every failure to the hub
+            hb_stop.set()
+            log(f"Auftrag {job_id} fehlgeschlagen: {exc}")
+            if not self.lease_lost:
+                with contextlib.suppress(HubError):
+                    client.fail(job_id, str(exc))
+        finally:
+            if tmp_image is not None:
+                tmp_image.unlink(missing_ok=True)
+
+    def _learn_later(self) -> None:
+        """Distil facts from a pasted message after its result is out (keeps
+        the inbox job fast); the next sync round publishes them."""
+        env = dict(os.environ, WHISPER_HUB_NO_AUTOSYNC="1",
+                   WHISPER_DICTATION_DATA_DIR=str(self.data))
+        with contextlib.suppress(OSError):
+            subprocess.Popen([*self._recorder_cmd(), "memory-sync", "--learn", "--max-learn", "3"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+                             start_new_session=True)
+
     def _heartbeat(self, client: HubClient, job_id: int, base: str, stop: threading.Event) -> None:
-        prog_path = self.rec_dir / f"{base}.progress.json"
+        prog_path = self.rec_dir / f"{base}.progress.json" if base else None
         while not stop.wait(self.interval):
-            prog = _read_json(prog_path, {})
+            prog = _read_json(prog_path, {}) if prog_path else {}
             fields = {k: prog[k] for k in ("status", "percent", "seconds_done", "duration", "model")
                       if prog.get(k) is not None}
             try:
@@ -1217,6 +1337,62 @@ class Worker:
         raise HubError("chat.json: zu viele gleichzeitige Änderungen")
 
 
+FACTS_MARKER = CACHE_DIR / "hub-facts.json"
+FACT_ID_PREFIX = "linux:"
+
+
+def _facts_marker() -> dict:
+    return _read_json(FACTS_MARKER, {}) or {}
+
+
+def facts_owner(state: dict) -> bool:
+    """Every machine keeps its own memory, but there is only one
+    memory/facts.json on the hub. This laptop publishes it only when nobody
+    else does (file absent/deleted, or the hub still has our last upload), so
+    it never fights the Mac over the file."""
+    remote = state.get("facts_remote") or {}
+    if not remote or remote.get("deleted"):
+        return True
+    return bool(remote.get("sha256")) and remote.get("sha256") == _facts_marker().get("sha256")
+
+
+def publish_facts(client: Any, data_dir: Path | None = None,
+                  state: dict | None = None) -> bool:
+    """Publish the facts this laptop learned as memory/facts.json (read-only
+    view for the iPhone, same shape as the Mac's; ids carry a 'linux:' prefix
+    so a forget_fact job finds the right machine). Uploads only when the
+    export changed and this laptop owns the file. Returns True if uploaded."""
+    data_dir = Path(data_dir or DATA_DIR)
+    db = data_dir / "memory.db"
+    if not db.exists():
+        return False
+    state = state if state is not None else _read_json(STATE_FILE, {}) or {}
+    if not facts_owner(state):
+        return False
+    try:
+        import memory
+        data = memory.export_facts(db, id_prefix=FACT_ID_PREFIX)
+    except Exception as exc:  # noqa: BLE001 — never break the sync loop
+        log(f"Fakten: {exc}")
+        return False
+    sha = hashlib.sha256(data).hexdigest()
+    remote = state.get("facts_remote") or {}
+    if sha == _facts_marker().get("sha256") and remote.get("sha256") == sha:
+        return False
+    if_match = int(remote["rev"]) if remote and not remote.get("deleted") else None
+    try:
+        rev = client.put_file(FACTS_REL, data, if_match)
+    except ConflictError:
+        return False                  # someone else just wrote it: theirs now
+    local = data_dir / FACTS_REL
+    local.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write(local, data.decode())
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    atomic_write(FACTS_MARKER, json.dumps({"sha256": sha, "rev": rev}))
+    state["facts_remote"] = {"rev": rev, "sha256": sha, "deleted": False}
+    return True
+
+
 # ── background service (`hub.py run`) ───────────────────────────────────────
 
 def sync_loop(stop: threading.Event, data_dir: Path | None = None) -> None:
@@ -1232,9 +1408,12 @@ def sync_loop(stop: threading.Event, data_dir: Path | None = None) -> None:
             if moved:
                 log(f"Abgleich: {moved}")
             last_err = ""
+            engine = engine_from_config(cfg, data_dir)
+            engine.load_state()
+            if publish_facts(engine.client, data_dir, engine.state):
+                log("Fakten veröffentlicht (memory/facts.json)")
             # Long-poll: returns early as soon as the hub has something new;
             # local edits are picked up on the next pass (≤ 25 s).
-            engine = engine_from_config(cfg, data_dir)
             engine.load_state()
             engine.client.changes(int(engine.state.get("rev", 0)), 25)
         except HubError as exc:
@@ -1361,6 +1540,100 @@ def cmd_worker(args: argparse.Namespace) -> int:
     return 0
 
 
+def selftest(sample: str = "", timeout: float = 900.0, keep: bool = False,
+             say=print) -> dict:
+    """Real end-to-end test against the paired hub: copy a short recording as
+    '<now>_Hubtest', upload it, queue a transcribe job, wait until a worker
+    (normally this laptop) reports it done, check the transcript arrived,
+    then delete the test recording everywhere."""
+    cfg = load_config()
+    client = client_from_config(cfg)
+    health = client.health()
+    say(f"Hub erreichbar: Version {health.get('version')}, Rechner: "
+        + ", ".join(f"{w.get('name')} ({w.get('speed')}×)" for w in health.get("workers", [])
+                    if w.get("online")))
+    rec = DATA_DIR / "recordings"
+    candidates = []
+    for meta_path in rec.glob("*.meta.json"):
+        b = meta_path.name[:-len(".meta.json")]
+        meta = _read_json(meta_path, {})
+        audio = rec / str(meta.get("audio") or "")
+        dur = float(meta.get("duration_seconds") or 0)
+        if (sample and b != sample) or not audio.is_file() or "_Hubtest" in b:
+            continue
+        if sample or 3 <= dur <= 120:
+            candidates.append((dur, b, audio, meta))
+    if not candidates:
+        raise HubError("Keine kurze Aufnahme (3–120 s) als Testvorlage gefunden (--sample BASE)")
+    dur, src, audio, meta = sorted(candidates)[0]
+    base = datetime.now().strftime("%Y%m%d-%H%M%S") + "_Hubtest"
+    test_audio = rec / f"{base}{audio.suffix}"
+    shutil.copy2(audio, test_audio)
+    atomic_write(rec / f"{base}.meta.json", json.dumps({
+        "title": "Hubtest (wird gleich gelöscht)", "source": "import",
+        "created": datetime.now().isoformat(timespec="seconds"),
+        "audio": test_audio.name, "duration_seconds": dur}, ensure_ascii=False))
+    say(f"Testaufnahme {base} aus {src} ({dur:.0f} s)")
+    out: dict[str, Any] = {"base": base, "source": src}
+    try:
+        engine = engine_from_config(cfg)
+        with SyncLock(wait=120) as got:
+            if not got:
+                raise HubError("Abgleich blockiert")
+            engine.sync(prefix=f"recordings/{base}.")
+        say("hochgeladen, Auftrag 'transcribe' wird gestellt …")
+        job_id = client.enqueue("transcribe", base)
+        out["job_id"] = job_id
+        t0, last = time.time(), ""
+        while time.time() - t0 < timeout:
+            job = client.job(job_id)
+            line = f"{job.get('status')} {job.get('worker') or ''}".strip()
+            if line != last:
+                say(f"  Auftrag {job_id}: {line}")
+                last = line
+            if job.get("status") in ("done", "failed", "cancelled"):
+                break
+            time.sleep(3)
+        out.update(status=job.get("status"), worker=job.get("worker"), error=job.get("error"),
+                   seconds=round(time.time() - t0))
+        if job.get("status") == "done":
+            with SyncLock(wait=120):
+                engine_from_config(cfg).sync(prefix=f"recordings/{base}.")
+            txt = rec / f"{base}.txt"
+            out["transcript"] = txt.read_text(encoding="utf-8")[:200] if txt.exists() else ""
+            say(f"Transkript angekommen: {out['transcript'][:120]!r}")
+    finally:
+        if not keep:
+            with contextlib.suppress(HubError):
+                client.delete_recording(base)
+            for f in rec.glob(f"{base}.*"):
+                f.unlink(missing_ok=True)
+            with SyncLock(wait=120):
+                with contextlib.suppress(HubError):
+                    engine_from_config(cfg).sync(prefix=f"recordings/{base}.")
+            gone = not any(rec.glob(f"{base}.*"))
+            remote = engine_from_config(cfg)
+            remote.load_state()
+            remote.fetch_changes()
+            left = [p for p, r in remote.state["remote"].items()
+                    if p.startswith(f"recordings/{base}.") and not r.get("deleted")]
+            out["cleaned_up"] = gone and not left
+            say("Testdaten gelöscht" if out["cleaned_up"] else f"Reste auf dem Hub: {left}")
+    out["ok"] = out.get("status") == "done" and bool(out.get("transcript"))
+    return out
+
+
+def cmd_selftest(args: argparse.Namespace) -> int:
+    try:
+        res = selftest(args.sample, args.timeout, args.keep,
+                       say=lambda m: print(m, file=sys.stderr, flush=True))
+    except HubError as exc:
+        _print({"error": str(exc)})
+        return 1
+    _print(res)
+    return 0 if res.get("ok") else 1
+
+
 def cmd_delete_recording(args: argparse.Namespace) -> int:
     try:
         _print(client_from_config().delete_recording(args.base))
@@ -1402,6 +1675,13 @@ def main() -> int:
     s = sub.add_parser("run", help="Abgleich + Worker im Hintergrund (systemd)")
     s.add_argument("--data-dir", default="")
     s.set_defaults(func=cmd_run)
+
+    s = sub.add_parser("selftest", help="echter Ende-zu-Ende-Test: hochladen, "
+                                        "transkribieren lassen, wieder löschen")
+    s.add_argument("--sample", default="", help="Vorlage-Aufnahme (Standard: kürzeste 3–120 s)")
+    s.add_argument("--timeout", type=float, default=900.0)
+    s.add_argument("--keep", action="store_true", help="Testaufnahme nicht löschen")
+    s.set_defaults(func=cmd_selftest)
 
     s = sub.add_parser("delete-recording", help="Aufnahme auf dem Heimserver löschen")
     s.add_argument("base")

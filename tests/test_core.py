@@ -745,6 +745,19 @@ class TestMemory(unittest.TestCase):
                          ("2026-12-05", 1, "hoch"))
         self.assertEqual([x["status"] for x in r["list"]], ["bekannt", "neu"])
 
+    def test_task_ask_by_id_saves_chat(self):
+        from unittest import mock
+        tpath = self.rec / "20261118-131622_Import.tasks.json"
+        tpath.write_text(json.dumps({"tasks": [
+            {"task": "Update per Mail schicken", "mine": True, "time": "[00:32]"}]}))
+        with mock.patch.object(self.recorder, "llm_chat", lambda *a, **k: "Kurz schreiben."):
+            r = self.recorder.task_ask_by_id("rec:20261118-131622_Import#0", "Wie?", "T", {})
+        self.assertEqual(r, {"answer": "Kurz schreiben."})
+        chat = json.loads(tpath.read_text())["tasks"][0]["chat"]
+        self.assertEqual((chat[0]["q"], chat[0]["a"], chat[0]["title"]),
+                         ("Wie?", "Kurz schreiben.", "T"))
+        self.assertIn("error", self.recorder.task_ask_by_id("manual#9", "x", "", {}))
+
     def test_due_date_normalisation(self):
         n = self.recorder._norm_due_date
         self.assertEqual(n("2026-12-05"), "2026-12-05")
