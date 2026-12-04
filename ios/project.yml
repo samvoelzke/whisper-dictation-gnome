@@ -1,0 +1,95 @@
+name: WhisperRekorder
+options:
+  bundleIdPrefix: io.whisperdictation
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+  developmentLanguage: de
+packages:
+  WhisperKit:
+    url: https://github.com/argmaxinc/WhisperKit.git
+    from: "1.1.1"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+    SWIFT_APPROACHABLE_CONCURRENCY: YES
+    SWIFT_STRICT_CONCURRENCY: complete
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: 87XSH3F94M
+    CODE_SIGN_STYLE: Automatic
+    TARGETED_DEVICE_FAMILY: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+targets:
+  WhisperRekorder:
+    type: application
+    platform: iOS
+    sources:
+      - path: WhisperRekorder
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.whisperdictation.recorder
+        PRODUCT_NAME: Whisper Rekorder
+        INFOPLIST_FILE: WhisperRekorder/Resources/Info.plist
+        CODE_SIGN_ENTITLEMENTS: WhisperRekorder/Resources/WhisperRekorder.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) APP_TARGET"
+    dependencies:
+      - package: WhisperKit
+        product: WhisperKit
+      - target: RekorderControls
+        embed: true
+      - target: RekorderBroadcast
+        embed: true
+      - target: WhisperKeyboard
+        embed: true
+  RekorderControls:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: RekorderControls
+      - path: Shared/StartRecordingIntent.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.whisperdictation.recorder.controls
+        PRODUCT_NAME: RekorderControls
+        INFOPLIST_FILE: RekorderControls/Info.plist
+        SKIP_INSTALL: YES
+  RekorderBroadcast:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: RekorderBroadcast
+      - path: Shared/BroadcastShared.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.whisperdictation.recorder.broadcast
+        PRODUCT_NAME: RekorderBroadcast
+        INFOPLIST_FILE: RekorderBroadcast/Info.plist
+        CODE_SIGN_ENTITLEMENTS: RekorderBroadcast/RekorderBroadcast.entitlements
+        SKIP_INSTALL: YES
+  WhisperKeyboard:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: WhisperKeyboard
+      - path: Shared/DictationShared.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.whisperdictation.recorder.keyboard
+        PRODUCT_NAME: WhisperKeyboard
+        INFOPLIST_FILE: WhisperKeyboard/Info.plist
+        CODE_SIGN_ENTITLEMENTS: WhisperKeyboard/WhisperKeyboard.entitlements
+        SKIP_INSTALL: YES
+schemes:
+  WhisperRekorder:
+    build:
+      targets:
+        WhisperRekorder: all
+    run:
+      config: Debug
+    archive:
+      config: Release

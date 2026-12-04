@@ -1,0 +1,948 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		01578A3D26E71B2F37D90D6F /* Format.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D09BBD5C9D262EE746DD389 /* Format.swift */; };
+		06E8B54D0EE75298DE6326A1 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDDD6E5BF500D6B1E2CFB6C5 /* RootView.swift */; };
+		0979702EC48119E4E23BE03F /* HubClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D0E91673270347ECA9638A3 /* HubClient.swift */; };
+		0E698C7B109A53D63DA4CF21 /* KeyLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = C27B3F4F0BD06305C2076605 /* KeyLayout.swift */; };
+		109532DF9B150E0AB589A56C /* RecorderModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4048F11AD3B3C6604490561 /* RecorderModel.swift */; };
+		154931E504BDABFEFF8E259B /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = C0255DAA010D511525608F8C /* Assets.xcassets */; };
+		158ABCC927E2531DBFAAF9EC /* RekorderControls.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B0107AACBED617EFA9D79C78 /* RekorderControls.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		224D6ECFF1FA3A6A40B9CD08 /* Transcript.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00948920EEAAF7D1FD0F8CB /* Transcript.swift */; };
+		23B6A99BFF6731F80B6DEF3D /* HubConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7AA5372A94A1D6DDFD40C1E /* HubConnection.swift */; };
+		26815E7CBDECFBC2304844C4 /* AppShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 657F5FDD484B61E7EBE00C60 /* AppShortcuts.swift */; };
+		315F97F28AD4D25B664BFC15 /* SampleHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47B3DED3F373A76F2F157A0E /* SampleHandler.swift */; };
+		316E82C2EC5C41E54636F155 /* Suggestions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 835720BF793CE749039A1FCB /* Suggestions.swift */; };
+		3F3C93BDDE50876C2EC05C26 /* DictationShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = 828ED5115FB7C5425A5FFA96 /* DictationShared.swift */; };
+		47D52371EA25478AD192A03A /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7DD4153CCA7A2FD556DADE2F /* AppModel.swift */; };
+		4F2DBAC8813012CCB131A9EE /* WhisperEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10C7F9A5504306457ABF03C /* WhisperEngine.swift */; };
+		5204F1F4D7AC2CA5BAA749BB /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A886AD0D839065D4CA7C560 /* KeyboardViewController.swift */; };
+		578D39218DD1CB9F51A58318 /* PlayerModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86D68F274E316D6360317D22 /* PlayerModel.swift */; };
+		58D2274A0FE18E9E26037BAB /* VoiceInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7394AD4E9244455276F0EBAA /* VoiceInput.swift */; };
+		59BF287A07A42D9FF9D0B0C0 /* WhisperKit in Frameworks */ = {isa = PBXBuildFile; productRef = 1726768F24ABA40C5F518ADA /* WhisperKit */; };
+		60E4FFAAB07B10942B86E1F0 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = A339D4CC7C9E4DBE78D917A6 /* Models.swift */; };
+		6ED06DD9F353E030F9DD587F /* Paths.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACB032DF5AF3FA595EBCB64E /* Paths.swift */; };
+		6F6701D5EC97A7719063E4CB /* TaskStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCF5F1CCB19EB03DB4BA9E01 /* TaskStore.swift */; };
+		7017DBF5091B64877F82D8E5 /* HubSecurity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58DD084C4498D621A805C8AC /* HubSecurity.swift */; };
+		78EDB7A776EF904F1FD58AE5 /* PairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F8D3DEE352004F101457618 /* PairingView.swift */; };
+		7C5CD35F77F428DDCA3337EC /* DictationSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DA46A2114D449968B782FD0 /* DictationSession.swift */; };
+		7C6B2842D64FB0E1546A7595 /* BroadcastShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = F57F7A15A600245F6AB8AD4A /* BroadcastShared.swift */; };
+		80EBD8B34EBE61569DFB86B6 /* AskStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B79A03FAA4DAD080DAE07B8B /* AskStore.swift */; };
+		8203CC0245E4E0B5E79CED58 /* StartRecordingIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D76704D6E1BB0EC920F8B42 /* StartRecordingIntent.swift */; };
+		8C81E9F926EE2C3CAE2EF549 /* KeyboardModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10FF3E5A1A1F09D4EFC67D4C /* KeyboardModel.swift */; };
+		8CD4221CE42BBA605E00CB88 /* AssistantStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B62835297AB119642B93D67C /* AssistantStore.swift */; };
+		8FC200931EA42C950A63766B /* LibraryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6900FEFA1BA657ADCC8FFC4F /* LibraryStore.swift */; };
+		915B79826EF4609A9514E538 /* DictationViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05AAF7C6C4163AEEFA9D4E45 /* DictationViews.swift */; };
+		91992C50FCCDC8F033DC3529 /* KeyboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D15E22A28EC09403CB7AD596 /* KeyboardView.swift */; };
+		970E8AFE63C75003BCFF4E90 /* HubJobs.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00A6EE72071B90B002EF9B7 /* HubJobs.swift */; };
+		98B4852F549A8546B65D08CD /* WhisperKeyboard.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = CB565F31285EAA12DB97A3CA /* WhisperKeyboard.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		9C9F1428BD23E8BBA55F4583 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0AB32CC5625306B28023A8A /* LibraryView.swift */; };
+		A7E293E96EA9902B8F033CA3 /* StartRecordingIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D76704D6E1BB0EC920F8B42 /* StartRecordingIntent.swift */; };
+		A931277BF7749D7937C35715 /* Keychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 185BA449A084EEA3658DB88E /* Keychain.swift */; };
+		AA7D20000577AF0426D9EC67 /* AssistantView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C218C6C20E40E092D8BF55D1 /* AssistantView.swift */; };
+		AF228C803D4098CD2E02CBA2 /* WhisperRekorderApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92D12844FB4A0B29CCC8D3BF /* WhisperRekorderApp.swift */; };
+		BD78C760C2A34C94C6219F9F /* DictationShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = 828ED5115FB7C5425A5FFA96 /* DictationShared.swift */; };
+		C9176C697162C7ED496BC95D /* UploadQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88B7821CB6E18625E85D31FE /* UploadQueue.swift */; };
+		CBA3F4B929C0A3D0E384758A /* TasksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6397FF3D76F48BD8D1B5284D /* TasksView.swift */; };
+		CBD63F8CCEF6743971A29D2D /* Components.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D0EE2A9A666019298F53404 /* Components.swift */; };
+		E6F938B815206686BD94DA6F /* RekorderControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5C50C86187AD0D836947D4D /* RekorderControls.swift */; };
+		E91DF36078BA65DC42B9E79C /* RekorderBroadcast.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = F62E92482B8AF4B2DC06E85C /* RekorderBroadcast.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		EB7F17EE7EE96C787A391744 /* RecordingDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 702726F43318B191F4D83D3D /* RecordingDetailView.swift */; };
+		EBA4A2614328F49E6B210C9C /* BroadcastShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = F57F7A15A600245F6AB8AD4A /* BroadcastShared.swift */; };
+		EEAE68A381244F2066EF5416 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B406A6EC8D1CE8C5E40DA89 /* SettingsView.swift */; };
+		F40E4DF174B0120CAD33049F /* PlayerViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5C18D971818A5CCE5D6DCA9 /* PlayerViews.swift */; };
+		F51145B1FF485C7CF7CFB834 /* BroadcastMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEE70881737F5FC990D1F8B2 /* BroadcastMonitor.swift */; };
+		FFFFA6418C8D13CEAA12A1E5 /* RecordView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9D943E7DF03C8AFA2FCFFE8 /* RecordView.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		0B1D4597121EDE29B536B177 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 0547C6E8B88C8FF9DC1BC8AE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 20E33FE3CD9EEAE7D7300449;
+			remoteInfo = RekorderBroadcast;
+		};
+		DFEE0CB2EE22FB706BA8EF46 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 0547C6E8B88C8FF9DC1BC8AE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = BE609D01E5BBA9B3ECBCB2E3;
+			remoteInfo = WhisperKeyboard;
+		};
+		E10553EDF66637D81F73E9C4 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 0547C6E8B88C8FF9DC1BC8AE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E99521B730709EC4AA352BF4;
+			remoteInfo = RekorderControls;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		AADE2BFA3B042946E5C65FAE /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				158ABCC927E2531DBFAAF9EC /* RekorderControls.appex in Embed Foundation Extensions */,
+				E91DF36078BA65DC42B9E79C /* RekorderBroadcast.appex in Embed Foundation Extensions */,
+				98B4852F549A8546B65D08CD /* WhisperKeyboard.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		025B03D8743C9C150F22685B /* WhisperKeyboard.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = WhisperKeyboard.entitlements; sourceTree = "<group>"; };
+		05AAF7C6C4163AEEFA9D4E45 /* DictationViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictationViews.swift; sourceTree = "<group>"; };
+		0BD454500571DE4E80CC96FC /* RekorderBroadcast.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = RekorderBroadcast.entitlements; sourceTree = "<group>"; };
+		10FF3E5A1A1F09D4EFC67D4C /* KeyboardModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardModel.swift; sourceTree = "<group>"; };
+		185BA449A084EEA3658DB88E /* Keychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Keychain.swift; sourceTree = "<group>"; };
+		2735ECADC3171906F4DEB17F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		2DA46A2114D449968B782FD0 /* DictationSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictationSession.swift; sourceTree = "<group>"; };
+		3A886AD0D839065D4CA7C560 /* KeyboardViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardViewController.swift; sourceTree = "<group>"; };
+		47B3DED3F373A76F2F157A0E /* SampleHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SampleHandler.swift; sourceTree = "<group>"; };
+		4B406A6EC8D1CE8C5E40DA89 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		4D0E91673270347ECA9638A3 /* HubClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubClient.swift; sourceTree = "<group>"; };
+		547665897A0C936DBD3884C9 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		57EC1622A4904CA5512C973C /* WhisperRekorder.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = WhisperRekorder.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		58DD084C4498D621A805C8AC /* HubSecurity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubSecurity.swift; sourceTree = "<group>"; };
+		5D76704D6E1BB0EC920F8B42 /* StartRecordingIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StartRecordingIntent.swift; sourceTree = "<group>"; };
+		6397FF3D76F48BD8D1B5284D /* TasksView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TasksView.swift; sourceTree = "<group>"; };
+		657F5FDD484B61E7EBE00C60 /* AppShortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppShortcuts.swift; sourceTree = "<group>"; };
+		6900FEFA1BA657ADCC8FFC4F /* LibraryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryStore.swift; sourceTree = "<group>"; };
+		6F8D3DEE352004F101457618 /* PairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingView.swift; sourceTree = "<group>"; };
+		702726F43318B191F4D83D3D /* RecordingDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingDetailView.swift; sourceTree = "<group>"; };
+		7394AD4E9244455276F0EBAA /* VoiceInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceInput.swift; sourceTree = "<group>"; };
+		7DD4153CCA7A2FD556DADE2F /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
+		828ED5115FB7C5425A5FFA96 /* DictationShared.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictationShared.swift; sourceTree = "<group>"; };
+		835720BF793CE749039A1FCB /* Suggestions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Suggestions.swift; sourceTree = "<group>"; };
+		86D68F274E316D6360317D22 /* PlayerModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerModel.swift; sourceTree = "<group>"; };
+		88B7821CB6E18625E85D31FE /* UploadQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UploadQueue.swift; sourceTree = "<group>"; };
+		8D0EE2A9A666019298F53404 /* Components.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Components.swift; sourceTree = "<group>"; };
+		92D12844FB4A0B29CCC8D3BF /* WhisperRekorderApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WhisperRekorderApp.swift; sourceTree = "<group>"; };
+		9D09BBD5C9D262EE746DD389 /* Format.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Format.swift; sourceTree = "<group>"; };
+		A339D4CC7C9E4DBE78D917A6 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
+		A5C18D971818A5CCE5D6DCA9 /* PlayerViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerViews.swift; sourceTree = "<group>"; };
+		A5E55EEA77BCE71932F2E5AE /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		A95DF5ED14F93956809C5531 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		ACB032DF5AF3FA595EBCB64E /* Paths.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Paths.swift; sourceTree = "<group>"; };
+		AED85C74D502D6AF0FCAEE9A /* WhisperRekorder.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = WhisperRekorder.entitlements; sourceTree = "<group>"; };
+		AEE70881737F5FC990D1F8B2 /* BroadcastMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BroadcastMonitor.swift; sourceTree = "<group>"; };
+		B0107AACBED617EFA9D79C78 /* RekorderControls.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = RekorderControls.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		B10C7F9A5504306457ABF03C /* WhisperEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WhisperEngine.swift; sourceTree = "<group>"; };
+		B62835297AB119642B93D67C /* AssistantStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantStore.swift; sourceTree = "<group>"; };
+		B79A03FAA4DAD080DAE07B8B /* AskStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AskStore.swift; sourceTree = "<group>"; };
+		BCF5F1CCB19EB03DB4BA9E01 /* TaskStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskStore.swift; sourceTree = "<group>"; };
+		C00948920EEAAF7D1FD0F8CB /* Transcript.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Transcript.swift; sourceTree = "<group>"; };
+		C0255DAA010D511525608F8C /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		C218C6C20E40E092D8BF55D1 /* AssistantView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantView.swift; sourceTree = "<group>"; };
+		C27B3F4F0BD06305C2076605 /* KeyLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyLayout.swift; sourceTree = "<group>"; };
+		C5C50C86187AD0D836947D4D /* RekorderControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RekorderControls.swift; sourceTree = "<group>"; };
+		CB565F31285EAA12DB97A3CA /* WhisperKeyboard.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = WhisperKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		D00A6EE72071B90B002EF9B7 /* HubJobs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubJobs.swift; sourceTree = "<group>"; };
+		D0AB32CC5625306B28023A8A /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
+		D15E22A28EC09403CB7AD596 /* KeyboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardView.swift; sourceTree = "<group>"; };
+		D7AA5372A94A1D6DDFD40C1E /* HubConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubConnection.swift; sourceTree = "<group>"; };
+		D9D943E7DF03C8AFA2FCFFE8 /* RecordView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordView.swift; sourceTree = "<group>"; };
+		E4048F11AD3B3C6604490561 /* RecorderModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecorderModel.swift; sourceTree = "<group>"; };
+		EDDD6E5BF500D6B1E2CFB6C5 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
+		F57F7A15A600245F6AB8AD4A /* BroadcastShared.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BroadcastShared.swift; sourceTree = "<group>"; };
+		F62E92482B8AF4B2DC06E85C /* RekorderBroadcast.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = RekorderBroadcast.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		9969D662BB91CBCA755EC902 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				59BF287A07A42D9FF9D0B0C0 /* WhisperKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		236BAE7AC401E89DF8488C72 /* RekorderControls */ = {
+			isa = PBXGroup;
+			children = (
+				A95DF5ED14F93956809C5531 /* Info.plist */,
+				C5C50C86187AD0D836947D4D /* RekorderControls.swift */,
+			);
+			path = RekorderControls;
+			sourceTree = "<group>";
+		};
+		4C4AAC10BBC700578EE5B945 /* Record */ = {
+			isa = PBXGroup;
+			children = (
+				AEE70881737F5FC990D1F8B2 /* BroadcastMonitor.swift */,
+				86D68F274E316D6360317D22 /* PlayerModel.swift */,
+				E4048F11AD3B3C6604490561 /* RecorderModel.swift */,
+				7394AD4E9244455276F0EBAA /* VoiceInput.swift */,
+			);
+			path = Record;
+			sourceTree = "<group>";
+		};
+		4F9CB127D138C00108CC7851 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				F57F7A15A600245F6AB8AD4A /* BroadcastShared.swift */,
+				828ED5115FB7C5425A5FFA96 /* DictationShared.swift */,
+				5D76704D6E1BB0EC920F8B42 /* StartRecordingIntent.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		6991A649FCC613016E2FE25D /* App */ = {
+			isa = PBXGroup;
+			children = (
+				7DD4153CCA7A2FD556DADE2F /* AppModel.swift */,
+				92D12844FB4A0B29CCC8D3BF /* WhisperRekorderApp.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		736059901D8C5FF4CAF444C1 /* Net */ = {
+			isa = PBXGroup;
+			children = (
+				4D0E91673270347ECA9638A3 /* HubClient.swift */,
+				D7AA5372A94A1D6DDFD40C1E /* HubConnection.swift */,
+				D00A6EE72071B90B002EF9B7 /* HubJobs.swift */,
+				58DD084C4498D621A805C8AC /* HubSecurity.swift */,
+				88B7821CB6E18625E85D31FE /* UploadQueue.swift */,
+			);
+			path = Net;
+			sourceTree = "<group>";
+		};
+		922482D180E53406A7AE3AA1 /* UI */ = {
+			isa = PBXGroup;
+			children = (
+				C218C6C20E40E092D8BF55D1 /* AssistantView.swift */,
+				8D0EE2A9A666019298F53404 /* Components.swift */,
+				05AAF7C6C4163AEEFA9D4E45 /* DictationViews.swift */,
+				D0AB32CC5625306B28023A8A /* LibraryView.swift */,
+				6F8D3DEE352004F101457618 /* PairingView.swift */,
+				A5C18D971818A5CCE5D6DCA9 /* PlayerViews.swift */,
+				702726F43318B191F4D83D3D /* RecordingDetailView.swift */,
+				D9D943E7DF03C8AFA2FCFFE8 /* RecordView.swift */,
+				EDDD6E5BF500D6B1E2CFB6C5 /* RootView.swift */,
+				4B406A6EC8D1CE8C5E40DA89 /* SettingsView.swift */,
+				6397FF3D76F48BD8D1B5284D /* TasksView.swift */,
+			);
+			path = UI;
+			sourceTree = "<group>";
+		};
+		A574DF83961AFCFEA70540FB = {
+			isa = PBXGroup;
+			children = (
+				F504942B12585F8842237109 /* RekorderBroadcast */,
+				236BAE7AC401E89DF8488C72 /* RekorderControls */,
+				4F9CB127D138C00108CC7851 /* Shared */,
+				F4A71CF1ED55B7BFB6C44284 /* WhisperKeyboard */,
+				EDAC9E701216DE4F4B024A66 /* WhisperRekorder */,
+				EC647F8685817827FEA53211 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		AB60AE94116B371E6AB9D2C9 /* Intents */ = {
+			isa = PBXGroup;
+			children = (
+				657F5FDD484B61E7EBE00C60 /* AppShortcuts.swift */,
+			);
+			path = Intents;
+			sourceTree = "<group>";
+		};
+		D1ABD5D5598059A980C670AF /* Dictation */ = {
+			isa = PBXGroup;
+			children = (
+				2DA46A2114D449968B782FD0 /* DictationSession.swift */,
+				B10C7F9A5504306457ABF03C /* WhisperEngine.swift */,
+			);
+			path = Dictation;
+			sourceTree = "<group>";
+		};
+		D23A723A3B8990E0CDD1CC0D /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				C0255DAA010D511525608F8C /* Assets.xcassets */,
+				A5E55EEA77BCE71932F2E5AE /* Info.plist */,
+				AED85C74D502D6AF0FCAEE9A /* WhisperRekorder.entitlements */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		E44CAD6E3934EE2BF89BDA2B /* Core */ = {
+			isa = PBXGroup;
+			children = (
+				9D09BBD5C9D262EE746DD389 /* Format.swift */,
+				185BA449A084EEA3658DB88E /* Keychain.swift */,
+				ACB032DF5AF3FA595EBCB64E /* Paths.swift */,
+			);
+			path = Core;
+			sourceTree = "<group>";
+		};
+		EC647F8685817827FEA53211 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				F62E92482B8AF4B2DC06E85C /* RekorderBroadcast.appex */,
+				B0107AACBED617EFA9D79C78 /* RekorderControls.appex */,
+				CB565F31285EAA12DB97A3CA /* WhisperKeyboard.appex */,
+				57EC1622A4904CA5512C973C /* WhisperRekorder.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		EDAC9E701216DE4F4B024A66 /* WhisperRekorder */ = {
+			isa = PBXGroup;
+			children = (
+				6991A649FCC613016E2FE25D /* App */,
+				E44CAD6E3934EE2BF89BDA2B /* Core */,
+				D1ABD5D5598059A980C670AF /* Dictation */,
+				AB60AE94116B371E6AB9D2C9 /* Intents */,
+				FB243ECAF3EF24CD2B2B89D2 /* Library */,
+				736059901D8C5FF4CAF444C1 /* Net */,
+				4C4AAC10BBC700578EE5B945 /* Record */,
+				D23A723A3B8990E0CDD1CC0D /* Resources */,
+				922482D180E53406A7AE3AA1 /* UI */,
+			);
+			path = WhisperRekorder;
+			sourceTree = "<group>";
+		};
+		F4A71CF1ED55B7BFB6C44284 /* WhisperKeyboard */ = {
+			isa = PBXGroup;
+			children = (
+				547665897A0C936DBD3884C9 /* Info.plist */,
+				10FF3E5A1A1F09D4EFC67D4C /* KeyboardModel.swift */,
+				D15E22A28EC09403CB7AD596 /* KeyboardView.swift */,
+				3A886AD0D839065D4CA7C560 /* KeyboardViewController.swift */,
+				C27B3F4F0BD06305C2076605 /* KeyLayout.swift */,
+				835720BF793CE749039A1FCB /* Suggestions.swift */,
+				025B03D8743C9C150F22685B /* WhisperKeyboard.entitlements */,
+			);
+			path = WhisperKeyboard;
+			sourceTree = "<group>";
+		};
+		F504942B12585F8842237109 /* RekorderBroadcast */ = {
+			isa = PBXGroup;
+			children = (
+				2735ECADC3171906F4DEB17F /* Info.plist */,
+				0BD454500571DE4E80CC96FC /* RekorderBroadcast.entitlements */,
+				47B3DED3F373A76F2F157A0E /* SampleHandler.swift */,
+			);
+			path = RekorderBroadcast;
+			sourceTree = "<group>";
+		};
+		FB243ECAF3EF24CD2B2B89D2 /* Library */ = {
+			isa = PBXGroup;
+			children = (
+				B79A03FAA4DAD080DAE07B8B /* AskStore.swift */,
+				B62835297AB119642B93D67C /* AssistantStore.swift */,
+				6900FEFA1BA657ADCC8FFC4F /* LibraryStore.swift */,
+				A339D4CC7C9E4DBE78D917A6 /* Models.swift */,
+				BCF5F1CCB19EB03DB4BA9E01 /* TaskStore.swift */,
+				C00948920EEAAF7D1FD0F8CB /* Transcript.swift */,
+			);
+			path = Library;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		20E33FE3CD9EEAE7D7300449 /* RekorderBroadcast */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 6E4B50647DBA49F30A781CD0 /* Build configuration list for PBXNativeTarget "RekorderBroadcast" */;
+			buildPhases = (
+				4F74DB30AB3BF91FFE2B1FA8 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = RekorderBroadcast;
+			packageProductDependencies = (
+			);
+			productName = RekorderBroadcast;
+			productReference = F62E92482B8AF4B2DC06E85C /* RekorderBroadcast.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		44129A9F2959C969A7C8481B /* WhisperRekorder */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 42E869D0060ADD1A34D46FDE /* Build configuration list for PBXNativeTarget "WhisperRekorder" */;
+			buildPhases = (
+				193B42341B5244A01AF53636 /* Sources */,
+				86394A2E347CD06FC4BF0ABC /* Resources */,
+				9969D662BB91CBCA755EC902 /* Frameworks */,
+				AADE2BFA3B042946E5C65FAE /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				0048A696800695459EC2FCB0 /* PBXTargetDependency */,
+				21B24B76E41CD0C8F89733EA /* PBXTargetDependency */,
+				6F6A29A29D072C33944FA419 /* PBXTargetDependency */,
+			);
+			name = WhisperRekorder;
+			packageProductDependencies = (
+				1726768F24ABA40C5F518ADA /* WhisperKit */,
+			);
+			productName = WhisperRekorder;
+			productReference = 57EC1622A4904CA5512C973C /* WhisperRekorder.app */;
+			productType = "com.apple.product-type.application";
+		};
+		BE609D01E5BBA9B3ECBCB2E3 /* WhisperKeyboard */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = EFB3DF82FAC78946D0D07130 /* Build configuration list for PBXNativeTarget "WhisperKeyboard" */;
+			buildPhases = (
+				273D0444A8DE3EEB45A974A7 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = WhisperKeyboard;
+			packageProductDependencies = (
+			);
+			productName = WhisperKeyboard;
+			productReference = CB565F31285EAA12DB97A3CA /* WhisperKeyboard.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		E99521B730709EC4AA352BF4 /* RekorderControls */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 354D185B4DE2D4E741B1EBA1 /* Build configuration list for PBXNativeTarget "RekorderControls" */;
+			buildPhases = (
+				B3F7D5E9D535610549DFED0F /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = RekorderControls;
+			packageProductDependencies = (
+			);
+			productName = RekorderControls;
+			productReference = B0107AACBED617EFA9D79C78 /* RekorderControls.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		0547C6E8B88C8FF9DC1BC8AE /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					20E33FE3CD9EEAE7D7300449 = {
+						DevelopmentTeam = 87XSH3F94M;
+						ProvisioningStyle = Automatic;
+					};
+					44129A9F2959C969A7C8481B = {
+						DevelopmentTeam = 87XSH3F94M;
+						ProvisioningStyle = Automatic;
+					};
+					BE609D01E5BBA9B3ECBCB2E3 = {
+						DevelopmentTeam = 87XSH3F94M;
+						ProvisioningStyle = Automatic;
+					};
+					E99521B730709EC4AA352BF4 = {
+						DevelopmentTeam = 87XSH3F94M;
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 2485910B5C5A9567A2DA13C2 /* Build configuration list for PBXProject "WhisperRekorder" */;
+			developmentRegion = de;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				de,
+			);
+			mainGroup = A574DF83961AFCFEA70540FB;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				FF1AF4B56B82BBB2CB310991 /* XCRemoteSwiftPackageReference "WhisperKit" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = EC647F8685817827FEA53211 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				44129A9F2959C969A7C8481B /* WhisperRekorder */,
+				E99521B730709EC4AA352BF4 /* RekorderControls */,
+				20E33FE3CD9EEAE7D7300449 /* RekorderBroadcast */,
+				BE609D01E5BBA9B3ECBCB2E3 /* WhisperKeyboard */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		86394A2E347CD06FC4BF0ABC /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				154931E504BDABFEFF8E259B /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		193B42341B5244A01AF53636 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				47D52371EA25478AD192A03A /* AppModel.swift in Sources */,
+				26815E7CBDECFBC2304844C4 /* AppShortcuts.swift in Sources */,
+				80EBD8B34EBE61569DFB86B6 /* AskStore.swift in Sources */,
+				8CD4221CE42BBA605E00CB88 /* AssistantStore.swift in Sources */,
+				AA7D20000577AF0426D9EC67 /* AssistantView.swift in Sources */,
+				F51145B1FF485C7CF7CFB834 /* BroadcastMonitor.swift in Sources */,
+				EBA4A2614328F49E6B210C9C /* BroadcastShared.swift in Sources */,
+				CBD63F8CCEF6743971A29D2D /* Components.swift in Sources */,
+				7C5CD35F77F428DDCA3337EC /* DictationSession.swift in Sources */,
+				BD78C760C2A34C94C6219F9F /* DictationShared.swift in Sources */,
+				915B79826EF4609A9514E538 /* DictationViews.swift in Sources */,
+				01578A3D26E71B2F37D90D6F /* Format.swift in Sources */,
+				0979702EC48119E4E23BE03F /* HubClient.swift in Sources */,
+				23B6A99BFF6731F80B6DEF3D /* HubConnection.swift in Sources */,
+				970E8AFE63C75003BCFF4E90 /* HubJobs.swift in Sources */,
+				7017DBF5091B64877F82D8E5 /* HubSecurity.swift in Sources */,
+				A931277BF7749D7937C35715 /* Keychain.swift in Sources */,
+				8FC200931EA42C950A63766B /* LibraryStore.swift in Sources */,
+				9C9F1428BD23E8BBA55F4583 /* LibraryView.swift in Sources */,
+				60E4FFAAB07B10942B86E1F0 /* Models.swift in Sources */,
+				78EDB7A776EF904F1FD58AE5 /* PairingView.swift in Sources */,
+				6ED06DD9F353E030F9DD587F /* Paths.swift in Sources */,
+				578D39218DD1CB9F51A58318 /* PlayerModel.swift in Sources */,
+				F40E4DF174B0120CAD33049F /* PlayerViews.swift in Sources */,
+				FFFFA6418C8D13CEAA12A1E5 /* RecordView.swift in Sources */,
+				109532DF9B150E0AB589A56C /* RecorderModel.swift in Sources */,
+				EB7F17EE7EE96C787A391744 /* RecordingDetailView.swift in Sources */,
+				06E8B54D0EE75298DE6326A1 /* RootView.swift in Sources */,
+				EEAE68A381244F2066EF5416 /* SettingsView.swift in Sources */,
+				8203CC0245E4E0B5E79CED58 /* StartRecordingIntent.swift in Sources */,
+				6F6701D5EC97A7719063E4CB /* TaskStore.swift in Sources */,
+				CBA3F4B929C0A3D0E384758A /* TasksView.swift in Sources */,
+				224D6ECFF1FA3A6A40B9CD08 /* Transcript.swift in Sources */,
+				C9176C697162C7ED496BC95D /* UploadQueue.swift in Sources */,
+				58D2274A0FE18E9E26037BAB /* VoiceInput.swift in Sources */,
+				4F2DBAC8813012CCB131A9EE /* WhisperEngine.swift in Sources */,
+				AF228C803D4098CD2E02CBA2 /* WhisperRekorderApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		273D0444A8DE3EEB45A974A7 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3F3C93BDDE50876C2EC05C26 /* DictationShared.swift in Sources */,
+				0E698C7B109A53D63DA4CF21 /* KeyLayout.swift in Sources */,
+				8C81E9F926EE2C3CAE2EF549 /* KeyboardModel.swift in Sources */,
+				91992C50FCCDC8F033DC3529 /* KeyboardView.swift in Sources */,
+				5204F1F4D7AC2CA5BAA749BB /* KeyboardViewController.swift in Sources */,
+				316E82C2EC5C41E54636F155 /* Suggestions.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4F74DB30AB3BF91FFE2B1FA8 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7C6B2842D64FB0E1546A7595 /* BroadcastShared.swift in Sources */,
+				315F97F28AD4D25B664BFC15 /* SampleHandler.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B3F7D5E9D535610549DFED0F /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E6F938B815206686BD94DA6F /* RekorderControls.swift in Sources */,
+				A7E293E96EA9902B8F033CA3 /* StartRecordingIntent.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		0048A696800695459EC2FCB0 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E99521B730709EC4AA352BF4 /* RekorderControls */;
+			targetProxy = E10553EDF66637D81F73E9C4 /* PBXContainerItemProxy */;
+		};
+		21B24B76E41CD0C8F89733EA /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 20E33FE3CD9EEAE7D7300449 /* RekorderBroadcast */;
+			targetProxy = 0B1D4597121EDE29B536B177 /* PBXContainerItemProxy */;
+		};
+		6F6A29A29D072C33944FA419 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = BE609D01E5BBA9B3ECBCB2E3 /* WhisperKeyboard */;
+			targetProxy = DFEE0CB2EE22FB706BA8EF46 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		1BC201C1D4C739CEACFBB709 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = RekorderBroadcast/RekorderBroadcast.entitlements;
+				INFOPLIST_FILE = RekorderBroadcast/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.whisperdictation.recorder.broadcast;
+				PRODUCT_NAME = RekorderBroadcast;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		3A0FC7F7CFDB8EF4AAB92EF4 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				INFOPLIST_FILE = RekorderControls/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.whisperdictation.recorder.controls;
+				PRODUCT_NAME = RekorderControls;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		46E3E73C85358759C0714BE1 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = WhisperKeyboard/WhisperKeyboard.entitlements;
+				INFOPLIST_FILE = WhisperKeyboard/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.whisperdictation.recorder.keyboard;
+				PRODUCT_NAME = WhisperKeyboard;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		48A6DB07DF5E3E567CE6AD07 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = WhisperRekorder/Resources/WhisperRekorder.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = WhisperRekorder/Resources/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.whisperdictation.recorder;
+				PRODUCT_NAME = "Whisper Rekorder";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) APP_TARGET";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		6201E03E9532F9F2B890C41F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = RekorderBroadcast/RekorderBroadcast.entitlements;
+				INFOPLIST_FILE = RekorderBroadcast/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.whisperdictation.recorder.broadcast;
+				PRODUCT_NAME = RekorderBroadcast;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		8713D89DA11F3242F0D52228 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = 87XSH3F94M;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MARKETING_VERSION = 1.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		880044DDA2329B0C05422C61 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = WhisperRekorder/Resources/WhisperRekorder.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = WhisperRekorder/Resources/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.whisperdictation.recorder;
+				PRODUCT_NAME = "Whisper Rekorder";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) APP_TARGET";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		9CB7719938204516A117EA5E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				INFOPLIST_FILE = RekorderControls/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.whisperdictation.recorder.controls;
+				PRODUCT_NAME = RekorderControls;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		B0A04EAD2F31200D532A17E7 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = 87XSH3F94M;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MARKETING_VERSION = 1.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		BA728EA30887F418B8525C8D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = WhisperKeyboard/WhisperKeyboard.entitlements;
+				INFOPLIST_FILE = WhisperKeyboard/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.whisperdictation.recorder.keyboard;
+				PRODUCT_NAME = WhisperKeyboard;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		2485910B5C5A9567A2DA13C2 /* Build configuration list for PBXProject "WhisperRekorder" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B0A04EAD2F31200D532A17E7 /* Debug */,
+				8713D89DA11F3242F0D52228 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		354D185B4DE2D4E741B1EBA1 /* Build configuration list for PBXNativeTarget "RekorderControls" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				3A0FC7F7CFDB8EF4AAB92EF4 /* Debug */,
+				9CB7719938204516A117EA5E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		42E869D0060ADD1A34D46FDE /* Build configuration list for PBXNativeTarget "WhisperRekorder" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				880044DDA2329B0C05422C61 /* Debug */,
+				48A6DB07DF5E3E567CE6AD07 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		6E4B50647DBA49F30A781CD0 /* Build configuration list for PBXNativeTarget "RekorderBroadcast" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				6201E03E9532F9F2B890C41F /* Debug */,
+				1BC201C1D4C739CEACFBB709 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		EFB3DF82FAC78946D0D07130 /* Build configuration list for PBXNativeTarget "WhisperKeyboard" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BA728EA30887F418B8525C8D /* Debug */,
+				46E3E73C85358759C0714BE1 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		FF1AF4B56B82BBB2CB310991 /* XCRemoteSwiftPackageReference "WhisperKit" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/argmaxinc/WhisperKit.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.1.1;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		1726768F24ABA40C5F518ADA /* WhisperKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FF1AF4B56B82BBB2CB310991 /* XCRemoteSwiftPackageReference "WhisperKit" */;
+			productName = WhisperKit;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 0547C6E8B88C8FF9DC1BC8AE /* Project object */;
+}
