@@ -1,0 +1,17 @@
+# Whisper Hub – only reachable from the home LAN and the own WireGuard VPN.
+services:
+  whisper-hub:
+    build: .
+    container_name: whisper-hub
+    restart: unless-stopped
+    ports:
+      - "192.168.178.22:8765:8765"   # Heimnetz
+      - "10.66.66.1:8765:8765"       # eigenes WireGuard-VPN
+    environment:
+      HUB_HOST: "192.168.178.22"
+      HUB_LANGUAGE: "de"
+      HUB_FALLBACK_AFTER: "900"
+    volumes:
+      - /mnt/storage/whisper:/data
+    cpus: "3"          # leave a core for the other services on the NAS
+    mem_limit: 8g
