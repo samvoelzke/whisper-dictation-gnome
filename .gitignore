@@ -13,3 +13,11 @@ whisper/
 *.log
 *.pid
 *.wav
+
+# macOS (Swift) build output
+macos/.build/
+macos/build/
+.DS_Store
+
+# Xcode per-user state
+xcuserdata/
