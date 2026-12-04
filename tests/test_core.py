@@ -518,6 +518,73 @@ class TestLlmPrompt(unittest.TestCase):
         self.assertEqual(common.parse_json_answer('Klar:\n```json\n{"a": 1}\n```'), {"a": 1})
 
 
+class TestMacParity(unittest.TestCase):
+    """Improvements ported from the macOS app."""
+
+    def setUp(self):
+        import importlib
+        try:
+            self.recorder = importlib.import_module("recorder")
+        except Exception as exc:
+            self.skipTest(f"recorder import: {exc}")
+
+    def test_speaker_change_only_at_sentence_boundary(self):
+        r = self.recorder
+        # Björn talks 0-3.2 s, Ich from 3.2 s; the first sentence ends at 3.5 s
+        words = [(0.0, 0.5, " Kannst"), (0.5, 1.0, " du"), (1.0, 2.0, " das"),
+                 (2.0, 3.5, " prüfen?"), (3.6, 4.0, " Ja,"), (4.0, 4.5, " mache"),
+                 (4.5, 5.0, " ich.")]
+        segs = [(0.0, 5.0, "Kannst du das prüfen? Ja, mache ich.", words)]
+        turns = [(0.0, 3.2, "Björn"), (3.2, 6.0, "Ich")]
+        text = "[00:00] Kannst du das prüfen? Ja, mache ich.\n"
+        out = r._relabel_transcript(text, turns, segs)
+        self.assertIn("Björn: Kannst du das prüfen?", out)
+        self.assertIn("Ich: Ja, mache ich.", out)
+        self.assertNotIn("Ich: prüfen", out)
+
+    def test_tolerant_word_comparison(self):
+        r = self.recorder
+        segs = [(0.0, 2.0, "Hallo, Welt!", [(0.0, 1.0, " Hallo,"), (1.0, 2.0, " Welt!")])]
+        out = r._relabel_transcript("[00:00] hallo Welt\n", [(0.0, 2.0, "Ich")], segs)
+        self.assertIn("Ich: Hallo, Welt!", out)  # word path despite punctuation/case
+
+    def test_collapsed_word_times_are_spread(self):
+        spread = self.recorder._spread_collapsed(
+            10.0, 10.0, 14.0, [(10.0, 10.0, " ein"), (10.0, 10.0, " längeres"),
+                               (10.0, 10.0, " Wort")])
+        self.assertAlmostEqual(spread[0][0], 10.0)
+        self.assertAlmostEqual(spread[-1][1], 14.0)
+        self.assertGreater(spread[1][1] - spread[1][0], spread[0][1] - spread[0][0])
+
+    def test_ollama_context_size(self):
+        size = common.ollama_context_size
+        self.assertEqual(size([{"content": "kurz"}]), 4096)
+        self.assertEqual(size([{"content": "x" * 30000}]), 16384)
+        self.assertEqual(size([{"content": "x" * 10 ** 6}]), 32768)
+
+    def test_chapter_digest_thins_long_transcripts(self):
+        text = "\n\n".join(f"[{i // 60:02d}:{i % 60:02d}] " + "wort " * 40
+                           for i in range(0, 3600, 10))
+        digest = self.recorder._chapter_digest(text)
+        self.assertLessEqual(len(digest), 15000)
+        self.assertIn("[00:00]", digest)
+        self.assertIn("[59:", digest)  # the end of the recording is still covered
+
+    def test_claude_login_expired(self):
+        self.assertTrue(common.claude_login_expired('{"api_error_status":401}'))
+        self.assertTrue(common.claude_login_expired("OAuth access token has expired"))
+        self.assertFalse(common.claude_login_expired('{"result":"ok"}'))
+
+    def test_persona(self):
+        self.assertEqual(common.persona_genitive("Sam"), "Sams")
+        self.assertEqual(common.persona_genitive("Max"), "Max'")
+        self.assertEqual(common.persona_genitive("Jonas"), "Jonas'")
+        filled = common.persona_fill("Du hilfst {N}. {ABOUT}{G} Frage:",
+                                     {"user_name": "Sam", "user_about": "Werkstudent"})
+        self.assertEqual(filled, "Du hilfst Sam. Werkstudent. Sams Frage:")
+        self.assertTrue(common.persona_name({"user_name": ""}))  # system account fallback
+
+
 class TestMemory(unittest.TestCase):
     """Long-term memory: indexing, hybrid search, facts, assistant, inbox."""
 

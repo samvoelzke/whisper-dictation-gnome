@@ -579,8 +579,8 @@ FACTS_SCHEMA = {
 
 FACTS_SYSTEM = (
     "Du pflegst das Langzeitgedaechtnis eines persoenlichen Arbeits-Assistenten "
-    "fuer Sam (im Text oft 'Ich'). Aus neuem Material ziehst du nur DAUERHAFT "
-    "nuetzliches Wissen: Personen und ihre Rolle/Beziehung zu Sam, Firmen, "
+    "fuer {N} (im Text oft 'Ich'). Aus neuem Material ziehst du nur DAUERHAFT "
+    "nuetzliches Wissen: Personen und ihre Rolle/Beziehung zu {N}, Firmen, "
     "Projekte, Systeme und Werkzeuge, getroffene Entscheidungen, Zustaendigkeiten, "
     "wiederkehrende Ablaeufe, feste Termine und Fristen. KEINE Kleinigkeiten aus "
     "dem Gespraechsverlauf, keine einmaligen Aufgaben (die werden separat "
@@ -633,7 +633,8 @@ def learn(item_id: str, cfg: dict | None = None, llm=None) -> dict:
     known_txt = "\n".join(f"[id {f['id']}] {f['subject']}: {f['text']}" for f in known) or "(noch keine)"
     user = (f"Bekannte Fakten:\n{known_txt}\n\nNeues Material ({title}, {created[:10]}):\n"
             f"{digest}")
-    result = llm(cfg, [{"role": "system", "content": FACTS_SYSTEM},
+    from common import persona_fill
+    result = llm(cfg, [{"role": "system", "content": persona_fill(FACTS_SYSTEM, cfg)},
                        {"role": "user", "content": user}],
                  temperature=0.1, timeout=600, json_schema=FACTS_SCHEMA)
     facts = result.get("facts", []) if isinstance(result, dict) else []

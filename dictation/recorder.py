@@ -41,7 +41,8 @@ os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 # (numpy alone is ~160 ms). common.py is import-cheap (stdlib only).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import CACHE_DIR, RECORDINGS_DIR, llm_chat, load_config, trigger_hub_sync
+from common import (CACHE_DIR, RECORDINGS_DIR, llm_chat, load_config, persona_fill,
+                    persona_name, trigger_hub_sync)
 
 STATE_FILE = CACHE_DIR / "recorder-state.json"
 CHUNK_SECONDS = 300  # 5-minute transcription chunks
@@ -530,12 +531,14 @@ class _Backend:
             beam_size=int(self.cfg.get("beam_size", 5)),
             condition_on_previous_text=False,
             vad_filter=bool(self.cfg.get("vad_filter", True)),
-            word_timestamps=True,
+            # word times cost ~10-20 % extra and are only needed to place
+            # speaker changes; without speaker recognition skip them
+            word_timestamps=bool(self.cfg.get("speaker_enabled")),
         )
         segments = list(segments)
         self.last_words = [
             [(float(w.start), float(w.end), str(w.word)) for w in (s.words or [])]
-            for s in segments]
+            for s in segments] if self.cfg.get("speaker_enabled") else None
         return [(float(s.start), float(s.end), str(s.text)) for s in segments]
 
 
@@ -1312,6 +1315,25 @@ def cmd_summarize(args: argparse.Namespace) -> int:
     return 0
 
 
+CHAPTER_BUDGET = 14_000
+
+
+def _chapter_digest(transcript: str, budget: int = CHAPTER_BUDGET) -> str:
+    """Per paragraph the [mm:ss] mark + first words; very long recordings are
+    evenly thinned so the prompt stays ~budget characters (otherwise the end
+    of a 3-hour recording would never get a chapter)."""
+    paras = [p.strip()[:160] for p in transcript.split("\n\n") if p.strip()]
+    total = sum(len(p) + 1 for p in paras)
+    if total > budget and paras:
+        step = total / budget
+        picked, x = [], 0.0
+        while x < len(paras):
+            picked.append(paras[int(x)])
+            x += step
+        paras = picked
+    return "\n".join(paras)
+
+
 def cmd_chapters(args: argparse.Namespace) -> int:
     """Detect topic chapters via Ollama -> base.chapters.json (jump marks)."""
     import re
@@ -1328,8 +1350,7 @@ def cmd_chapters(args: argparse.Namespace) -> int:
 
     # Condensed view: per paragraph only the [mm:ss] marker + the first words
     # — plenty for topic detection and tiny for the LLM context.
-    lines = [p.strip()[:160] for p in transcript.split("\n\n") if p.strip()]
-    condensed = "\n".join(lines)
+    condensed = _chapter_digest(transcript)
     raw = _ollama_chat(
         cfg,
         "Du erstellst Kapitelmarken fuer eine Audio-Aufnahme, wie YouTube-Kapitel. "
@@ -1474,6 +1495,95 @@ def _load_asr_segments(base: str) -> list:
     return sorted(out, key=lambda x: x[0])
 
 
+def _norm_words(words: list[str]) -> list[str]:
+    """Tolerant comparison: only letters and digits, case-insensitive."""
+    out = []
+    for w in words:
+        n = "".join(ch for ch in str(w).lower() if ch.isalnum())
+        if n:
+            out.append(n)
+    return out
+
+
+_SENTENCE_END = (".", "?", "!", "…")
+
+
+def _spread_collapsed(seg_start: float, seg_end: float, next_start: float | None,
+                      words: list) -> list:
+    """Some backends put every word of a segment on the segment start. Spread
+    such words by length over the time until the next segment."""
+    collapsed = sum(1 for ws, we, _w in words if float(we) - float(ws) < 0.01)
+    if collapsed * 2 <= len(words):
+        return [(float(ws), float(we), str(w)) for ws, we, w in words]
+    span_end = max(seg_end, next_start if next_start is not None else seg_end,
+                   seg_start + 0.3 * len(words))
+    total = sum(max(1, len(str(w).strip())) for _ws, _we, w in words)
+    out, t = [], seg_start
+    for _ws, _we, w in words:
+        d = (span_end - seg_start) * max(1, len(str(w).strip())) / total
+        out.append((t, t + d, str(w)))
+        t += d
+    return out
+
+
+def _sentence_paragraphs(segments: list, turns: list, max_span: float = 45.0,
+                         gap: float = 2.0) -> list:
+    """Word level, snapped to sentences: every word gets the speaker whose
+    turn overlaps it, then each sentence goes to the speaker with the largest
+    share of its time. Speaker changes therefore only happen at sentence
+    boundaries, never mid-sentence. → [(start, label, text)]"""
+    words: list[tuple[float, float, str, str]] = []
+    for i, seg in enumerate(segments):
+        start, end, text = float(seg[0]), float(seg[1]), str(seg[2])
+        ws = seg[3] if len(seg) > 3 and seg[3] else None
+        if ws:
+            nxt = float(segments[i + 1][0]) if i + 1 < len(segments) else None
+            for a, b, w in _spread_collapsed(start, end, nxt, ws):
+                words.append((a, b, w, _overlap_label(turns, a, b, max_gap=1.0)))
+        else:
+            words.append((start, end, " " + text, _overlap_label(turns, start, end)))
+
+    sentences: list[list] = []   # [start, end, label, text]
+    current: list = []
+    prev_label = ""
+
+    def close() -> None:
+        nonlocal current, prev_label
+        if not current:
+            return
+        weight: dict[str, float] = {}
+        for a, b, _w, lab in current:
+            if lab:
+                weight[lab] = weight.get(lab, 0.0) + max(0.05, b - a)
+        label = max(weight, key=weight.get) if weight else prev_label
+        prev_label = label
+        text = "".join(w for _a, _b, w, _l in current).strip()
+        if text:
+            sentences.append([current[0][0], current[-1][1], label, text])
+        current = []
+
+    for w in words:
+        current.append(w)
+        if w[2].strip().rstrip(" \"'“”„«»)").endswith(_SENTENCE_END):
+            close()
+    close()
+    first = next((s[2] for s in sentences if s[2]), "")
+    for s in sentences:
+        if not s[2]:
+            s[2] = first
+
+    paras: list[list] = []
+    prev_end = 0.0
+    for start, end, label, text in sentences:
+        if not paras or label != paras[-1][1] or start - prev_end > gap \
+                or end - paras[-1][0] > max_span:
+            paras.append([start, label, [text]])
+        else:
+            paras[-1][2].append(text)
+        prev_end = end
+    return [(s, label, " ".join(parts)) for s, label, parts in paras]
+
+
 def _relabel_transcript(text: str, turns: list, segments: list) -> str:
     """Rewrite a transcript with speaker prefixes.
 
@@ -1482,8 +1592,9 @@ def _relabel_transcript(text: str, turns: list, segments: list) -> str:
     Otherwise (older recordings, or the user edited the text) each paragraph
     keeps its text and gets the speaker who talks most inside it.
     """
-    if segments and _plain_words(text) == " ".join(s[2] for s in segments).split():
-        paras = _speaker_paragraphs(_label_segments(segments, turns))
+    if segments and _norm_words(_plain_words(text)) == _norm_words(
+            " ".join(str(s[2]) for s in segments).split()):
+        paras = _sentence_paragraphs(segments, turns)
         return "\n\n".join(
             f"[{_fmt_ts(start)}] {label + ': ' if label else ''}{body}".rstrip()
             for start, label, body in paras) + "\n"
@@ -2004,16 +2115,17 @@ def _memory_context(question: str, exclude: str | None = None, passages: int = 4
         return ""
     if not facts and not hits:
         return ""
-    out = ["\n\nHintergrundwissen aus Sams Gedaechtnis (nur nutzen, wenn es zur Frage "
-           "passt; kennzeichne es dann als 'aus anderer Aufnahme/Nachricht'):"]
+    out = [persona_fill("\n\nHintergrundwissen aus {G} Gedaechtnis (nur nutzen, wenn es "
+                        "zur Frage passt; kennzeichne es dann als 'aus anderer "
+                        "Aufnahme/Nachricht'):")]
     out += [f"- {f['subject']}: {f['text']}" for f in facts]
     out += [memory.fmt_passage(i + 1, p) for i, p in enumerate(hits)]
     return "\n".join(out)
 
 
 ASSISTANT_SYSTEM = (
-    "Du bist Sams persoenlicher Arbeits-Assistent mit Gedaechtnis. Sam ist Werkstudent "
-    "und macht KI-Workflows und Automatisierungen; in Transkripten ist er 'Ich'. "
+    "Du bist {G} persoenlicher Arbeits-Assistent mit Gedaechtnis. {ABOUT}"
+    "In Transkripten ist {N} 'Ich'. "
     "Du kennst seine Aufnahmen (Meetings, Vorlesungen, Memos), eingefuegte Nachrichten "
     "(z. B. E-Mails vom Chef), Aufgaben und frueheren Gespraeche mit dir - aber nur "
     "ueber die unten mitgegebenen Fakten, Aufgaben und Quellen [Q1], [Q2] ... "
@@ -2048,7 +2160,7 @@ def assistant_answer(question: str, cfg: dict[str, Any] | None = None) -> dict:
         parts.append("Bekannte Fakten:\n" + "\n".join(
             f"- {f['subject']}: {f['text']}" for f in facts))
     if tasks:
-        parts.append("Offene Aufgaben von Sam:\n" + tasks)
+        parts.append(persona_fill("Offene Aufgaben von {N}:\n", cfg) + tasks)
     if hits:
         parts.append("Quellen:\n\n" + "\n\n".join(
             memory.fmt_passage(i + 1, p) for i, p in enumerate(hits)))
@@ -2056,10 +2168,10 @@ def assistant_answer(question: str, cfg: dict[str, Any] | None = None) -> dict:
         parts.append("Quellen: (keine passenden gefunden)")
     if recent:
         parts.append("Bisheriges Gespraech (nur zum Verstaendnis von Rueckfragen):\n" +
-                     "\n".join(f"Sam: {h.get('q', '')}\nDu: {str(h.get('a', ''))[:600]}"
+                     "\n".join(f"{persona_name(cfg)}: {h.get('q', '')}\nDu: {str(h.get('a', ''))[:600]}"
                                for h in recent))
-    user = "\n\n".join(parts) + f"\n\nSams Frage: {question}"
-    answer = llm_chat(cfg, [{"role": "system", "content": ASSISTANT_SYSTEM},
+    user = "\n\n".join(parts) + persona_fill("\n\n{G} Frage: ", cfg) + question
+    answer = llm_chat(cfg, [{"role": "system", "content": persona_fill(ASSISTANT_SYSTEM, cfg)},
                             {"role": "user", "content": user}],
                       temperature=0.3, timeout=600)
     sources = []
@@ -2076,9 +2188,9 @@ def assistant_answer(question: str, cfg: dict[str, Any] | None = None) -> dict:
 
 
 TASK_SYSTEM = (
-    "Du hilfst Sam, eine konkrete Aufgabe zu erledigen. Du bekommst die Aufgabe, die "
+    "Du hilfst {N}, eine konkrete Aufgabe zu erledigen. Du bekommst die Aufgabe, die "
     "Stelle in der Quelle (Transkript-Ausschnitt oder Nachricht), passendes Wissen aus "
-    "Sams Gedaechtnis und weitere Fundstellen [Q1], [Q2] ... Antworte auf Deutsch, "
+    "{G} Gedaechtnis und weitere Fundstellen [Q1], [Q2] ... Antworte auf Deutsch, "
     "konkret und handlungsorientiert. Stuetze Aussagen auf die Quelle bzw. die Fundstellen "
     "und nenne Zeitmarken [mm:ss] oder [Qn]. Erfinde keine Fakten; was unklar ist, "
     "benennst du als offene Frage. Auftraege (Mail entwerfen, Schritte planen, Code-Skizze) "
@@ -2122,7 +2234,8 @@ def task_answer(payload: dict, cfg: dict[str, Any] | None = None) -> dict:
     source, ref = payload.get("source"), str(payload.get("ref", ""))
     desc = [f"Aufgabe: {task.get('task', '')}",
             f"Wichtigkeit: {task.get('priority', 'mittel')}"]
-    for key, label in (("from", "Vergeben von"), ("due", "Frist"), ("note", "Notiz von Sam")):
+    for key, label in (("from", "Vergeben von"), ("due", "Frist"),
+                       ("note", persona_fill("Notiz von {N}", cfg))):
         if task.get(key):
             desc.append(f"{label}: {task[key]}")
     if source == "recording":
@@ -2135,7 +2248,7 @@ def task_answer(payload: dict, cfg: dict[str, Any] | None = None) -> dict:
                  f"{d.get('image_text', '')}"
         exclude = f"inbox:{ref}"
     else:
-        origin, exclude = "Quelle: eigene Aufgabe von Sam", None
+        origin, exclude = persona_fill("Quelle: eigene Aufgabe von {N}", cfg), None
     try:
         memory.sync()
     except Exception:
@@ -2153,10 +2266,10 @@ def task_answer(payload: dict, cfg: dict[str, Any] | None = None) -> dict:
     history = payload.get("history") or []
     if history:
         parts.append("Bisher zu dieser Aufgabe besprochen:\n" + "\n".join(
-            f"Sam: {h.get('q', '')}\nDu: {str(h.get('a', ''))[:600]}" for h in history))
-    answer = llm_chat(cfg, [{"role": "system", "content": TASK_SYSTEM},
+            f"{persona_name(cfg)}: {h.get('q', '')}\nDu: {str(h.get('a', ''))[:600]}" for h in history))
+    answer = llm_chat(cfg, [{"role": "system", "content": persona_fill(TASK_SYSTEM, cfg)},
                             {"role": "user", "content": "\n\n".join(parts) +
-                             f"\n\nSams Frage: {question}"}],
+                             persona_fill("\n\n{G} Frage: ", cfg) + question}],
                       temperature=0.3, timeout=600)
     return {"answer": str(answer).strip()}
 
@@ -2211,22 +2324,22 @@ INBOX_SCHEMA = {
 }
 
 INBOX_SYSTEM = (
-    "Du bekommst eine Arbeitsanweisung, die Sam eingefuegt hat: meist eine E-Mail, "
+    "Du bekommst eine Arbeitsanweisung, die {N} eingefuegt hat: meist eine E-Mail, "
     "Chatnachricht oder To-do-Liste (oft von seinem Chef), als Text und/oder Screenshot. "
-    "Dazu bekommst du Sams bereits bekannte offene Aufgaben mit ihrer id. Antworte nur "
+    "Dazu bekommst du {G} bereits bekannte offene Aufgaben mit ihrer id. Antworte nur "
     "mit JSON: {title, image_text, summary, tasks: [{task, priority, mine, owner, from, "
     "due, due_date, order, existing_id}]}.\n"
     "- title: kurzer Betreff (max. 8 Woerter), z. B. 'Mail Björn: Reports freischalten'.\n"
     "- image_text: bei einem Bild der erkannte Text (auf das Wesentliche gekuerzt), sonst ''.\n"
-    "- summary: 1-2 Saetze fuer Sam: was neu ist, was schon bekannt war, in welcher "
+    "- summary: 1-2 Saetze fuer {N}: was neu ist, was schon bekannt war, in welcher "
     "Reihenfolge er vorgehen soll.\n"
     "- Jede Aufgabe aus der Nachricht genau einmal. task: klar, beginnt mit Verb, max. "
-    "15 Woerter. mine: true fuer Sams Aufgaben, false fuer andere (owner = Name). "
+    "15 Woerter. mine: true fuer {G} Aufgaben, false fuer andere (owner = Name). "
     "from: Absender.\n"
     "- existing_id: Ist die Aufgabe schon bekannt (dieselbe Sache, auch anders formuliert), "
     "die id der bekannten Aufgabe, sonst ''. Lieber zuordnen als doppelt anlegen, aber "
     "nur bei wirklich derselben Sache.\n"
-    "- order: Reihenfolge, in der Sam die Aufgaben dieser Nachricht erledigen soll (1 = "
+    "- order: Reihenfolge, in der {N} die Aufgaben dieser Nachricht erledigen soll (1 = "
     "zuerst). Gibt die Nachricht eine vor (Nummerierung, 'zuerst', 'danach', 'am "
     "wichtigsten'), uebernimm sie; sonst leite eine sinnvolle ab (Fristen, Abhaengigkeiten, "
     "was der Absender betont). Aufgaben anderer: 0.\n"
@@ -2267,7 +2380,7 @@ def inbox_add(text: str, image: str | None, cfg: dict[str, Any] | None = None) -
     user = (f"{_date_context(now, 'Die Nachricht')}{background}\n\n"
             f"Bekannte offene Aufgaben:\n{known_txt}\n\n"
             f"Eingefuegte Nachricht:\n{text or '(nur Bild)'}")
-    data = llm_chat(cfg, [{"role": "system", "content": INBOX_SYSTEM},
+    data = llm_chat(cfg, [{"role": "system", "content": persona_fill(INBOX_SYSTEM, cfg)},
                           {"role": "user", "content": user}],
                     temperature=0.2, timeout=600, json_schema=INBOX_SCHEMA,
                     files=files or None)

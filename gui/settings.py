@@ -7140,6 +7140,23 @@ class PrefsDialog(Adw.PreferencesDialog):
         self.claude_status_row.add_suffix(check)
         prov.add(self.claude_status_row)
         self.provider_row.connect("notify::selected", lambda *_: self._sync_provider_rows())
+
+        # Who the AI works for (name in every prompt; empty = system account)
+        who = Adw.PreferencesGroup(
+            title="Über dich",
+            description="Damit die KI weiß, für wen sie arbeitet: In Transkripten bist "
+                        "du „Ich“, in Prompts steht dein Name.")
+        page2.add(who)
+        self.user_name_row = Adw.EntryRow(title="Dein Name (leer = Vorname aus dem Konto)")
+        self.user_name_row.set_text(str(self.config.get("user_name", "")))
+        self._bind_entry(self.user_name_row, "user_name")
+        who.add(self.user_name_row)
+        self.user_about_row = Adw.EntryRow(title="Kurz über dich (optional)")
+        self.user_about_row.set_text(str(self.config.get("user_about", "")))
+        self.user_about_row.set_tooltip_text(
+            "Z. B. „Ich bin Werkstudent und mache KI-Workflows und Automatisierungen.“")
+        self._bind_entry(self.user_about_row, "user_about")
+        who.add(self.user_about_row)
         mode_group = Adw.PreferencesGroup(
             title="Diktier-Modus",
             description="Bestimmt, wie diktierter Text formuliert wird. "

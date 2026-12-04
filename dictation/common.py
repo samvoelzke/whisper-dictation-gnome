@@ -99,6 +99,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # (your Claude subscription, no API key). claude_model: haiku|sonnet|opus.
     "llm_provider": "ollama",
     "claude_model": "sonnet",
+    # Who the AI works for: name in prompts (empty = first name of the system
+    # account) and an optional short self-description.
+    "user_name": "",
+    "user_about": "",
     "ollama_model": "qwen2.5:7b",
     "ollama_host": "http://localhost:11434",
     # Optional override for the built-in cleanup system prompt ("" = default).
@@ -563,7 +567,7 @@ def load_ov_pipeline(cfg: dict[str, Any], model_name: str, tag: str,
 
 def ollama_chat(cfg: dict[str, Any], messages: list[dict[str, str]], *,
                 temperature: float = 0.3, timeout: int = 300,
-                think: bool = False) -> str:
+                think: bool = False, json_schema: dict | None = None) -> str:
     """One chat call against the configured Ollama server; strips <think> tags."""
     import re
     import urllib.request
@@ -576,8 +580,11 @@ def ollama_chat(cfg: dict[str, Any], messages: list[dict[str, str]], *,
         "stream": False,
         "think": think,
         "keep_alive": str(cfg.get("ollama_keep_alive", "10m")),
-        "options": {"temperature": temperature},
+        "options": {"temperature": temperature,
+                    "num_ctx": ollama_context_size(messages)},
     }
+    if json_schema is not None:
+        payload["format"] = json_schema   # structured output (Ollama ≥ 0.5)
     req = urllib.request.Request(
         f"{host}/api/chat",
         data=json.dumps(payload).encode(),
@@ -664,6 +671,8 @@ def claude_chat(cfg: dict[str, Any], system: str, user: str, *, timeout: int = 3
     out = run(["--safe-mode"])
     if out.returncode != 0 and "safe-mode" in (out.stderr or ""):
         out = run([])  # older CLI without --safe-mode
+    if claude_login_expired((out.stdout or "") + (out.stderr or "")):
+        raise RuntimeError(CLAUDE_LOGIN_EXPIRED)
     if out.returncode != 0:
         raise RuntimeError(f"Claude-CLI Fehler {out.returncode}: "
                            f"{(out.stderr or out.stdout).strip()[:300]}")
@@ -676,6 +685,68 @@ def claude_chat(cfg: dict[str, Any], system: str, user: str, *, timeout: int = 3
             data = parse_json_answer(str(env.get("result", "")))
         return data
     return str(env.get("result", "")).strip()
+
+
+# ── persona: the user's name in every prompt ────────────────────────────────
+
+def persona_name(cfg: dict[str, Any] | None = None) -> str:
+    """'user_name' from the config, else the first name of the system account,
+    else 'der Nutzer'."""
+    cfg = cfg if cfg is not None else load_config()
+    name = str(cfg.get("user_name") or "").strip()
+    if not name:
+        try:
+            import pwd
+            gecos = pwd.getpwuid(os.getuid()).pw_gecos.split(",")[0].strip()
+            name = gecos.split()[0] if gecos else ""
+        except (KeyError, ImportError, IndexError):
+            name = ""
+    return name or "der Nutzer"
+
+
+def persona_genitive(name: str) -> str:
+    """German genitive: 'Sams', but 'Max'' for names ending in s/x/z/ß."""
+    if name == "der Nutzer":
+        return "des Nutzers"
+    return name + "'" if name.endswith(("s", "x", "z", "ß")) else name + "s"
+
+
+def persona_about(cfg: dict[str, Any] | None = None) -> str:
+    """Optional self-description, ending in '. ' when set."""
+    cfg = cfg if cfg is not None else load_config()
+    about = str(cfg.get("user_about") or "").strip()
+    if not about:
+        return ""
+    return about + (" " if about.endswith((".", "!", "?")) else ". ")
+
+
+def persona_fill(template: str, cfg: dict[str, Any] | None = None) -> str:
+    """Fill {N} (name), {G} (genitive) and {ABOUT} in a prompt template."""
+    cfg = cfg if cfg is not None else load_config()
+    name = persona_name(cfg)
+    return (template.replace("{G}", persona_genitive(name)).replace("{N}", name)
+            .replace("{ABOUT}", persona_about(cfg)))
+
+
+CLAUDE_LOGIN_EXPIRED = ("Claude-Anmeldung abgelaufen. Starte einmal „claude“ im Terminal "
+                        "und melde dich mit /login neu an.")
+
+
+def claude_login_expired(output: str) -> bool:
+    """The CLI's answer when the subscription login (OAuth token) is gone."""
+    return ("authentication_error" in output or '"api_error_status":401' in output
+            or "OAuth access token has expired" in output)
+
+
+def ollama_context_size(messages: list[dict[str, str]]) -> int:
+    """Ollama's default context (4096 tokens) silently truncates long
+    transcripts: size it to the prompt (≈ chars/3 + 1500, powers of two,
+    4096 … 32768)."""
+    tokens = sum(len(str(m.get("content", ""))) for m in messages) // 3 + 1500
+    size = 4096
+    while size < tokens and size < 32768:
+        size *= 2
+    return size
 
 
 def parse_json_answer(text: str):
@@ -714,7 +785,8 @@ def llm_chat(cfg: dict[str, Any], messages: list[dict[str, str]], *,
     if files:
         raise RuntimeError("Bilder kann nur Claude lesen. Bitte den Text einfügen "
                            "oder unter Einstellungen → KI-Anbieter Claude wählen.")
-    text = ollama_chat(cfg, messages, temperature=temperature, timeout=timeout, think=think)
+    text = ollama_chat(cfg, messages, temperature=temperature, timeout=timeout, think=think,
+                       json_schema=json_schema)
     return parse_json_answer(text) if json_schema is not None else text
 
 
