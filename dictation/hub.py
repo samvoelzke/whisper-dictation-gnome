@@ -1662,10 +1662,43 @@ def selftest(sample: str = "", timeout: float = 900.0, keep: bool = False,
     return out
 
 
+def selftest_assistant(question: str, timeout: float = 600.0, say=print) -> dict:
+    """Real test of a library-wide job: ask the assistant through the hub
+    (like the iPhone does) and wait for whichever laptop answers."""
+    client = client_from_config(load_config())
+    job_id = client.enqueue("assistant", "", {"question": question})
+    say(f"Frage über den Heimserver gestellt (Auftrag {job_id}) …")
+    t0, last, job = time.time(), "", {}
+    while time.time() - t0 < timeout:
+        job = client.job(job_id)
+        line = f"{job.get('status')} {job.get('worker') or ''}".strip()
+        if line != last:
+            say(f"  Auftrag {job_id}: {line}")
+            last = line
+        if job.get("status") in ("done", "failed", "cancelled"):
+            break
+        time.sleep(3)
+    entry = ((job.get("result") or {}).get("entry") or {})
+    out = {"job_id": job_id, "status": job.get("status"), "worker": job.get("worker"),
+           "error": job.get("error"), "seconds": round(time.time() - t0),
+           "answer": str(entry.get("a") or "")[:600]}
+    out["ok"] = out["status"] == "done" and bool(out["answer"])
+    return out
+
+
 def cmd_selftest(args: argparse.Namespace) -> int:
+    say = lambda m: print(m, file=sys.stderr, flush=True)  # noqa: E731
+    if args.assistant is not None:
+        try:
+            res = selftest_assistant(args.assistant or "Was steht bei mir als Nächstes an?",
+                                     args.timeout, say=say)
+        except HubError as exc:
+            _print({"error": str(exc)})
+            return 1
+        _print(res)
+        return 0 if res.get("ok") else 1
     try:
-        res = selftest(args.sample, args.timeout, args.keep,
-                       say=lambda m: print(m, file=sys.stderr, flush=True))
+        res = selftest(args.sample, args.timeout, args.keep, say=say)
     except HubError as exc:
         _print({"error": str(exc)})
         return 1
@@ -1720,6 +1753,8 @@ def main() -> int:
     s.add_argument("--sample", default="", help="Vorlage-Aufnahme (Standard: kürzeste 3–120 s)")
     s.add_argument("--timeout", type=float, default=900.0)
     s.add_argument("--keep", action="store_true", help="Testaufnahme nicht löschen")
+    s.add_argument("--assistant", nargs="?", const="", default=None, metavar="FRAGE",
+                   help="stattdessen eine Assistent-Frage über den Heimserver stellen")
     s.set_defaults(func=cmd_selftest)
 
     s = sub.add_parser("delete-recording", help="Aufnahme auf dem Heimserver löschen")
