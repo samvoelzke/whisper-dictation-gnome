@@ -18,12 +18,23 @@ from pathlib import Path
 from typing import Any
 
 
-CONFIG_DIR = Path.home() / ".config" / "whisper-dictation"
+def _env_dir(var: str, default: Path) -> Path:
+    """Directory from an environment override (tests, a second profile),
+    else the XDG default. Unset/empty variables keep the normal paths."""
+    value = os.environ.get(var, "").strip()
+    return Path(value).expanduser() if value else default
+
+
+CONFIG_DIR = _env_dir("WHISPER_DICTATION_CONFIG_DIR", Path.home() / ".config" / "whisper-dictation")
 CONFIG_FILE = CONFIG_DIR / "config.json"
-CACHE_DIR = Path.home() / ".cache" / "whisper-dictation"
+CACHE_DIR = _env_dir("WHISPER_DICTATION_CACHE_DIR", Path.home() / ".cache" / "whisper-dictation")
 # Append-only history of dictations (JSON lines), read by the GUI "Verlauf" tab.
 HISTORY_FILE = CACHE_DIR / "history.jsonl"
-RECORDINGS_DIR = Path.home() / ".local" / "share" / "whisper-dictation" / "recordings"
+# Library root: recordings/, inbox/, tasks.json, assistant.json (same layout
+# as the Whisper Hub on the NAS, so files mirror 1:1).
+DATA_DIR = _env_dir("WHISPER_DICTATION_DATA_DIR",
+                    Path.home() / ".local" / "share" / "whisper-dictation")
+RECORDINGS_DIR = DATA_DIR / "recordings"
 LOG_FILE = CACHE_DIR / "daemon.log"
 
 
@@ -163,6 +174,19 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # "email" (formal, LLM always on), "chat" (casual, LLM always on),
     # "raw" (never run the LLM).
     "dictation_mode": "standard",
+    # Whisper Hub on the home NAS (dictation/hub.py): shared library + job
+    # queue. Off until paired; only private LAN/VPN addresses, pinned TLS.
+    "hub_enabled": False,
+    "hub_host": "",
+    "hub_port": 8765,
+    # SHA-256 of the hub's TLS certificate (hex), stored at pairing.
+    "hub_fingerprint": "",
+    # Mirror recordings/, inbox/, tasks.json, assistant.json with the hub.
+    "hub_sync": True,
+    # Help as a worker: claim transcription (and, with an LLM, post/ask) jobs.
+    "hub_worker": True,
+    # Name shown on the hub ("" = hostname).
+    "hub_device_name": "",
 }
 
 # Dictation modes: label + LLM system prompt. None = use the regular cleanup
@@ -791,3 +815,29 @@ def clipboard_manager_running() -> bool:
         running = False
     _clip_mgr_cache = (now, running)
     return running
+
+
+# ── Whisper Hub hook ─────────────────────────────────────────────────────────
+
+def trigger_hub_sync(cfg: dict[str, Any] | None = None) -> bool:
+    """Start a background library sync with the Whisper Hub (dictation/hub.py)
+    after a recording/import/transcription finished. No-op unless the hub is
+    paired and sync is on, so the local-only behaviour stays unchanged.
+    Never raises: a missing hub must not break recording."""
+    try:
+        if os.environ.get("WHISPER_HUB_NO_AUTOSYNC"):
+            return False  # the hub worker pushes its own results
+        cfg = cfg if cfg is not None else load_config()
+        if not (cfg.get("hub_enabled") and cfg.get("hub_sync", True) and cfg.get("hub_host")):
+            return False
+        hub_py = Path(__file__).resolve().parent / "hub.py"
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        with open(CACHE_DIR / "hub.log", "ab") as log:
+            subprocess.Popen(
+                [sys.executable or "python3", str(hub_py), "sync", "--quiet"],
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                start_new_session=True,
+            )
+        return True
+    except Exception:  # noqa: BLE001 — best effort
+        return False

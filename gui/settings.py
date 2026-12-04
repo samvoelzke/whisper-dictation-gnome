@@ -419,6 +419,23 @@ PASTE_OPTIONS = [
 # ── Long-form recorder (lectures / calls) ────────────────────────────────────
 RECORDER_SCRIPT = PROJECT_ROOT / "bin" / "whisper-recorder.sh"
 
+
+def rec_audio_path(base: str) -> Path:
+    """Audio of a recording: <base>.opus for local ones; recordings synced from
+    the Whisper Hub (iPhone/Mac) may be .m4a/.caf, named in meta.json."""
+    opus = RECORDINGS_DIR / f"{base}.opus"
+    if opus.exists():
+        return opus
+    try:
+        name = str(json.loads((RECORDINGS_DIR / f"{base}.meta.json")
+                              .read_text(encoding="utf-8")).get("audio") or "")
+    except Exception:  # noqa: BLE001
+        name = ""
+    if name and "/" not in name and name.startswith(base + ".") \
+            and (RECORDINGS_DIR / name).exists():
+        return RECORDINGS_DIR / name
+    return opus
+
 REC_SOURCE_OPTIONS = [
     ("both", "Mikrofon + System-Ton (Meeting)"),
     ("system", "Nur System-Ton (Call/Video)"),
@@ -3112,7 +3129,7 @@ class RecorderView(Gtk.Box):
             kind_names.get(str(meta.get("kind", "")), ""),
             created, fmt_duration(meta.get("duration_seconds", 0)),
         ] if p)
-        audio_path = RECORDINGS_DIR / f"{base}.opus"
+        audio_path = rec_audio_path(base)
 
         # header: back · title + meta line (with who spoke) · menu
         head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
@@ -4240,7 +4257,7 @@ class RecorderView(Gtk.Box):
             if resp != "drop":
                 return
             self._stop_play()
-            (RECORDINGS_DIR / f"{base}.opus").unlink(missing_ok=True)
+            rec_audio_path(base).unlink(missing_ok=True)
             self._toast("Audio entfernt — Transkript bleibt")
             if self._detail_base == base:
                 self.nav.pop()
@@ -5474,7 +5491,7 @@ class RecorderView(Gtk.Box):
         if self._play_proc and self._play_proc.poll() is None:
             self._stop_play()
             return
-        path = RECORDINGS_DIR / f"{base}.opus"
+        path = rec_audio_path(base)
         if not path.exists():
             self._toast("Keine Audiodatei.")
             return
@@ -5536,7 +5553,7 @@ class RecorderView(Gtk.Box):
             self._stop_row_preview()
             return
         self._stop_row_preview()
-        path = RECORDINGS_DIR / f"{base}.opus"
+        path = rec_audio_path(base)
         if not path.exists() or not hasattr(Gtk, "MediaControls"):
             self._open_detail(base)   # fallback: detail page has a player
             return
@@ -7284,6 +7301,11 @@ class PrefsDialog(Adw.PreferencesDialog):
             "\n".join(f"{k} = {self._escape_value(str(v))}" for k, v in snippets.items()),
             self._on_snippets_changed))
 
+        # ── Seite 4: Heimserver (Whisper Hub auf dem NAS) ────────────────
+        page4 = Adw.PreferencesPage(title="Heimserver", icon_name="network-server-symbolic")
+        self.add(page4)
+        self._build_hub_page(page4)
+
         self.refresh_status()
 
     # ── Instant apply ─────────────────────────────────────────────────────
@@ -7704,6 +7726,280 @@ class PrefsDialog(Adw.PreferencesDialog):
     def _toast(self, text: str) -> bool:
         self.add_toast(Adw.Toast.new(text))
         return False
+
+    # ── Heimserver (Whisper Hub, dictation/hub.py) ────────────────────────
+
+    def _build_hub_page(self, page: Adw.PreferencesPage) -> None:
+        group = Adw.PreferencesGroup(
+            title="Heimserver",
+            description="Gemeinsame Bibliothek und Auftragswarteschlange auf deinem NAS. "
+                        "Verbindungen bleiben im Heimnetz (WLAN oder eigenes VPN) und sind "
+                        "über den Zertifikats-Fingerabdruck abgesichert.")
+        page.add(group)
+
+        self.hub_status_row = Adw.ActionRow(title="Status", subtitle="wird geprüft …")
+        self.hub_status_row.add_prefix(Gtk.Image(icon_name="network-server-symbolic"))
+        self.hub_sync_btn = Gtk.Button(icon_name="emblem-synchronizing-symbolic",
+                                       valign=Gtk.Align.CENTER)
+        self.hub_sync_btn.add_css_class("flat")
+        self.hub_sync_btn.set_tooltip_text("Jetzt abgleichen")
+        self.hub_sync_btn.connect("clicked", lambda *_: self._hub_sync_now())
+        self.hub_status_row.add_suffix(self.hub_sync_btn)
+        refresh = Gtk.Button(icon_name="view-refresh-symbolic", valign=Gtk.Align.CENTER)
+        refresh.add_css_class("flat")
+        refresh.set_tooltip_text("Status erneut prüfen")
+        refresh.connect("clicked", lambda *_: self._refresh_hub_status())
+        self.hub_status_row.add_suffix(refresh)
+        group.add(self.hub_status_row)
+
+        self.hub_pair_row = Adw.ButtonRow(title="Koppeln …")
+        self.hub_pair_row.connect("activated", lambda *_: self._open_hub_pair())
+        group.add(self.hub_pair_row)
+
+        self.hub_sync_row = Adw.SwitchRow(
+            title="Bibliothek mit dem Heimserver abgleichen",
+            subtitle="Aufnahmen, Nachrichten, Aufgaben und Assistent auf allen Geräten gleich")
+        self.hub_sync_row.set_active(bool(self.config.get("hub_sync", True)))
+        self.hub_sync_row.connect(
+            "notify::active",
+            lambda *_: self._apply_hub({"hub_sync": bool(self.hub_sync_row.get_active())}))
+        group.add(self.hub_sync_row)
+
+        self.hub_worker_row = Adw.SwitchRow(
+            title="Als Rechner für Transkriptionen helfen",
+            subtitle="Übernimmt Aufträge vom Heimserver, solange dieser Laptop läuft – "
+                     "der schnellste Rechner bekommt sie zuerst")
+        self.hub_worker_row.set_active(bool(self.config.get("hub_worker", True)))
+        self.hub_worker_row.connect(
+            "notify::active",
+            lambda *_: self._apply_hub({"hub_worker": bool(self.hub_worker_row.get_active())}))
+        group.add(self.hub_worker_row)
+
+        self.hub_unpair_row = Adw.ButtonRow(title="Entkoppeln")
+        self.hub_unpair_row.add_css_class("destructive-action")
+        self.hub_unpair_row.connect("activated", lambda *_: self._confirm_hub_unpair())
+        group.add(self.hub_unpair_row)
+
+        self._sync_hub_rows()
+        self._refresh_hub_status()
+
+    @staticmethod
+    def _hub():
+        import hub  # dictation/hub.py (stdlib only, import is cheap)
+        return hub
+
+    def _hub_paired(self) -> bool:
+        return bool(self.config.get("hub_host") and self.config.get("hub_fingerprint"))
+
+    def _sync_hub_rows(self) -> None:
+        paired = self._hub_paired()
+        self.hub_pair_row.set_title("Neu koppeln …" if paired else "Koppeln …")
+        for row in (self.hub_sync_row, self.hub_worker_row, self.hub_unpair_row):
+            row.set_visible(paired)
+        self.hub_sync_btn.set_visible(paired and bool(self.config.get("hub_sync", True)))
+
+    def _apply_hub(self, changes: dict) -> None:
+        """Hub keys never touch the dictation daemon: save directly (no daemon
+        reload) and let the background service pick them up."""
+        cfg = load_config()
+        if all(cfg.get(k) == v for k, v in changes.items()):
+            return
+        cfg.update(changes)
+        save_config(cfg)
+        self.config = cfg
+        self.win.config = cfg
+        self._sync_hub_rows()
+
+        def work():
+            try:
+                self._hub().ensure_background(cfg)
+            except Exception as exc:  # noqa: BLE001
+                GLib.idle_add(self._toast, f"Heimserver-Dienst: {exc}")
+        threading.Thread(target=work, daemon=True).start()
+        if changes.get("hub_sync"):
+            self._hub_sync_now(quiet=True)
+
+    def _refresh_hub_status(self) -> None:
+        cfg = dict(self.config)
+        if not self._hub_paired():
+            self.hub_status_row.set_subtitle("Nicht gekoppelt")
+            return
+        self.hub_status_row.set_subtitle("wird geprüft …")
+
+        def work():
+            st = self._hub().status(cfg)
+            GLib.idle_add(self._show_hub_status, st)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_hub_status(self, st: dict) -> bool:
+        where = f"{st.get('host')}:{st.get('port')}"
+        if st.get("ok"):
+            workers = st.get("workers") or []
+            names = ", ".join(str(w.get("name")) for w in workers)
+            parts = [f"✓ Verbunden · {where}", f"Version {st.get('version', '?')}",
+                     f"{len(workers)} Rechner online" + (f" ({names})" if names else "")]
+            if st.get("last_sync"):
+                parts.append("zuletzt abgeglichen " + str(st["last_sync"]).replace("T", " ")[:16])
+            text = " · ".join(parts)
+        elif st.get("pin_error"):
+            text = "⚠ Zertifikat passt nicht zum gekoppelten Heimserver – Verbindung verweigert"
+        else:
+            text = f"Nicht erreichbar ({where}): {st.get('error', '')}"
+        if not st.get("enabled", True):
+            text = "Ausgeschaltet · " + text
+        self.hub_status_row.set_subtitle(GLib.markup_escape_text(text))
+        return False
+
+    def _hub_sync_now(self, quiet: bool = False) -> None:
+        cfg = dict(self.config)
+        if not quiet:
+            self._toast("Gleiche mit dem Heimserver ab …")
+
+        def work():
+            try:
+                res = self._hub().sync_once(cfg, wait=30)
+                err = ""
+            except Exception as exc:  # noqa: BLE001
+                res, err = {}, str(exc)
+            GLib.idle_add(done, res, err)
+
+        def done(res: dict, err: str) -> bool:
+            if err:
+                self._toast(f"Abgleich fehlgeschlagen: {err}")
+            elif not quiet:
+                moved = (res.get("downloaded", 0) + res.get("uploaded", 0)
+                         + res.get("deleted_local", 0) + res.get("deleted_remote", 0))
+                msg = "Abgleich läuft bereits" if res.get("skipped") == "busy" else \
+                    f"Abgeglichen ✓ ({moved} Änderung{'en' if moved != 1 else ''})"
+                if res.get("conflicts"):
+                    msg += f" · {res['conflicts']} Konflikt(e) als .conflict-Kopie gesichert"
+                self._toast(msg)
+            try:
+                self.win.recorder.refresh()   # show pulled recordings right away
+            except Exception:  # noqa: BLE001
+                pass
+            self._refresh_hub_status()
+            return False
+        threading.Thread(target=work, daemon=True).start()
+
+    def _open_hub_pair(self) -> None:
+        cfg = self.config
+        page = Adw.PreferencesPage()
+        link_group = Adw.PreferencesGroup(
+            title="Kopplungslink",
+            description="Auf dem NAS ausführen: docker exec whisper-hub hub pair "
+                        "\"Name des Laptops\" – den ausgegebenen whisperhub://-Link "
+                        "hier einfügen (10 Minuten gültig).")
+        page.add(link_group)
+        link_row = Adw.EntryRow(title="whisperhub://pair?…")
+        link_group.add(link_row)
+
+        manual = Adw.PreferencesGroup(
+            title="Oder von Hand",
+            description="Adresse, Kopplungscode und Fingerabdruck aus derselben Ausgabe. "
+                        "Nur Adressen im Heimnetz (192.168.x.x, 10.x.x.x, 172.16–31.x.x).")
+        page.add(manual)
+        host_row = Adw.EntryRow(title="Adresse (z. B. 192.168.178.22)")
+        host_row.set_text(str(cfg.get("hub_host") or ""))
+        port_row = Adw.EntryRow(title="Port")
+        port_row.set_text(str(cfg.get("hub_port") or 8765))
+        code_row = Adw.EntryRow(title="Kopplungscode (6 Ziffern)")
+        fp_row = Adw.EntryRow(title="Fingerabdruck (SHA-256)")
+        for row in (host_row, port_row, code_row, fp_row):
+            manual.add(row)
+
+        dev_group = Adw.PreferencesGroup()
+        page.add(dev_group)
+        name_row = Adw.EntryRow(title="Name dieses Geräts")
+        name_row.set_text(str(cfg.get("hub_device_name") or socket.gethostname()))
+        dev_group.add(name_row)
+        btn = Adw.ButtonRow(title="Koppeln")
+        btn.add_css_class("suggested-action")
+        dev_group.add(btn)
+
+        def on_pair(*_a):
+            link = link_row.get_text().strip()
+            host, code = host_row.get_text().strip(), code_row.get_text().strip()
+            fp, name = fp_row.get_text().strip(), name_row.get_text().strip()
+            try:
+                port = int(port_row.get_text().strip() or 8765)
+            except ValueError:
+                self._toast("Port muss eine Zahl sein.")
+                return
+            if not link and not (host and code and fp):
+                self._toast("Link einfügen oder Adresse, Code und Fingerabdruck angeben.")
+                return
+            btn.set_sensitive(False)
+            btn.set_title("Kopple …")
+
+            def work():
+                hub = self._hub()
+                try:
+                    if link:
+                        info = hub.parse_link(link)
+                        res = hub.pair(info["host"], info["code"], info["fingerprint"],
+                                       info["port"], name or info["name"])
+                    else:
+                        res = hub.pair(host, code, fp, port, name)
+                    hub.ensure_background()
+                    GLib.idle_add(done, res, "")
+                except Exception as exc:  # noqa: BLE001
+                    GLib.idle_add(done, {}, str(exc))
+
+            def done(res: dict, err: str) -> bool:
+                btn.set_sensitive(True)
+                btn.set_title("Koppeln")
+                if err:
+                    self._toast(f"Koppeln fehlgeschlagen: {err}")
+                    return False
+                self.config = load_config()
+                self.win.config = self.config
+                self.hub_sync_row.set_active(bool(self.config.get("hub_sync", True)))
+                self.hub_worker_row.set_active(bool(self.config.get("hub_worker", True)))
+                self._sync_hub_rows()
+                self.pop_subpage()
+                where = "Schlüsselbund" if res.get("token_store") == "libsecret" else "Konfig-Ordner"
+                self._toast(f"Mit dem Heimserver gekoppelt ✓ (Zugang im {where} gespeichert)")
+                if self.config.get("hub_sync", True):
+                    self._hub_sync_now(quiet=True)
+                else:
+                    self._refresh_hub_status()
+                return False
+            threading.Thread(target=work, daemon=True).start()
+
+        btn.connect("activated", on_pair)
+        self.push_subpage(Adw.NavigationPage(title="Mit dem Heimserver koppeln", child=page))
+
+    def _confirm_hub_unpair(self) -> None:
+        dlg = Adw.AlertDialog(
+            heading="Vom Heimserver entkoppeln?",
+            body="Dieser Laptop gleicht danach nicht mehr ab und übernimmt keine Aufträge. "
+                 "Deine lokalen Aufnahmen bleiben erhalten. Den Zugang auf dem NAS "
+                 "sperrst du mit: docker exec whisper-hub hub revoke \"Gerätename\"")
+        dlg.add_response("cancel", "Abbrechen")
+        dlg.add_response("unpair", "Entkoppeln")
+        dlg.set_response_appearance("unpair", Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def on_resp(_d, resp):
+            if resp != "unpair":
+                return
+
+            def work():
+                hub = self._hub()
+                hub.unpair()
+                hub.ensure_background()
+                GLib.idle_add(done)
+
+            def done() -> bool:
+                self.config = load_config()
+                self.win.config = self.config
+                self._sync_hub_rows()
+                self._refresh_hub_status()
+                self._toast("Vom Heimserver entkoppelt")
+                return False
+            threading.Thread(target=work, daemon=True).start()
+        dlg.connect("response", on_resp)
+        dlg.present(self.win)
 
     # ── UI helpers ────────────────────────────────────────────────────────
 
@@ -8139,6 +8435,16 @@ class SettingsWindow(Adw.ApplicationWindow):
                     print(f"[gui] memory sync: {r['error']}", flush=True)
             GLib.timeout_add_seconds(
                 8, lambda: (threading.Thread(target=mem_sync, daemon=True).start(), False)[1])
+        # Whisper Hub: keep the background sync/worker service running while
+        # paired (systemd user unit, or a detached process without one).
+        if self.config.get("hub_enabled"):
+            def hub_bg():
+                try:
+                    import hub
+                    hub.ensure_background(load_config())
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[gui] hub: {exc}", flush=True)
+            threading.Thread(target=hub_bg, daemon=True).start()
 
     # ── Sidebar ─────────────────────────────────────────────────────────────
 

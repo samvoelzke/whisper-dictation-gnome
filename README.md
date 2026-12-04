@@ -4,7 +4,7 @@ Local speech-to-text for the Linux desktop. Double-tap a key, speak, double-tap 
 
 **Platform:** Linux, GNOME on Wayland (tested on Fedora). Full documentation in German: **[README-GNOME.md](README-GNOME.md)**.
 
-> The macOS version is developed separately as a native Swift app and is no longer part of this repository.
+> The macOS version is a native Swift app in [`macos/`](macos/) (see [macos/README.md](macos/README.md)).
 
 ---
 
@@ -68,6 +68,55 @@ over recordings, notes, tasks, pasted mails and earlier AI conversations:
 
 CLI: `recorder.py memory-sync [--learn]`, `memory-search "query"`,
 `assistant --question "…"`, `inbox-add --text-file mail.txt [--image shot.png]`.
+
+## Heimserver (Whisper Hub)
+
+Der Whisper Hub auf dem NAS (siehe [hub/API.md](hub/API.md)) hält eine gemeinsame
+Bibliothek für Linux-Laptop, Mac und iPhone und verteilt Transkriptionen an den
+schnellsten eingeschalteten Rechner. Der Linux-Client steckt in `dictation/hub.py`
+(nur Python-Standardbibliothek).
+
+**Sicherheit:** Verbindungen nur zu Adressen im Heimnetz (`192.168.x.x`, `10.x.x.x`,
+`172.16–31.x.x`, `*.local`) – also im WLAN oder über das eigene WireGuard-VPN. TLS
+mit festgenageltem Zertifikat: Passt der SHA-256-Fingerabdruck nicht zu dem beim
+Koppeln gespeicherten, bricht die Verbindung ab, bevor Token oder Daten gesendet
+werden. Der Geräte-Token liegt im GNOME-Schlüsselbund (`secret-tool`), sonst in
+`~/.config/whisper-dictation/hub-token` (Rechte 0600). Keine Cloud, keine Dritten.
+
+**Koppeln:**
+
+1. Auf dem NAS: `docker exec whisper-hub hub pair "Linux-Laptop"` – gibt Code,
+   Fingerabdruck und einen `whisperhub://pair?…`-Link aus (10 Minuten gültig).
+2. Auf dem Laptop entweder in der App *Einstellungen → Heimserver → Koppeln …* den
+   Link einfügen, oder im Terminal:
+
+   ```bash
+   bin/whisper-hub.sh pair --link 'whisperhub://pair?host=192.168.178.22&…'
+   # oder von Hand:
+   bin/whisper-hub.sh pair --host 192.168.178.22 --code 123456 --fingerprint <hex>
+   ```
+
+Danach läuft der Hintergrunddienst `whisper-hub.service` (systemd, vom Installer
+angelegt; ohne systemd startet die App ihn als Prozess). Er
+
+- **gleicht ab** (Schalter „Bibliothek mit dem Heimserver abgleichen“):
+  `recordings/`, `inbox/`, `tasks.json`, `assistant.json` in beide Richtungen.
+  Laufende Aufnahmen und gerade bearbeitete Dateien werden übersprungen. Wurde eine
+  Datei hier und auf dem Server geändert, gewinnt der Server; die lokale Fassung
+  bleibt als `<name>.conflict-<Zeit>` liegen (Log: `~/.cache/whisper-dictation/hub.log`).
+  Nach Aufnahme-Stopp, Import, Transkription und Löschen wird sofort abgeglichen.
+- **hilft rechnen** (Schalter „Als Rechner für Transkriptionen helfen“): holt sich
+  Transkriptionsaufträge (z. B. iPhone-Aufnahmen) und erledigt sie mit dem
+  konfigurierten Whisper-Backend. Mit Claude-CLI oder Ollama übernimmt er auch
+  Nachbearbeitung (Titel, Kapitel, Notiz, Aufgaben) und Fragen zu Aufnahmen.
+
+Weitere Befehle: `bin/whisper-hub.sh status | sync | worker | unpair`.
+Entkoppeln löscht Token und Einstellungen auf dem Laptop; den Zugang auf dem NAS
+sperrt `docker exec whisper-hub hub revoke "Linux-Laptop"`.
+
+Config-Schlüssel: `hub_enabled`, `hub_host`, `hub_port` (8765), `hub_fingerprint`,
+`hub_sync`, `hub_worker`, `hub_device_name`, optional `hub_worker_speed`
+(Geschwindigkeit × Echtzeit statt der Schätzung: OpenVINO-GPU ≈ 8, CPU ≈ 1,5).
 
 ## Configuration
 

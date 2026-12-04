@@ -13,6 +13,7 @@ SETTINGS_DESKTOP_FILE="${APPLICATIONS_DIR}/${APP_ID}.desktop"
 ICON_DIR="${HOME}/.local/share/icons/hicolor/scalable/apps"
 SYSTEMD_USER_DIR="${HOME}/.config/systemd/user"
 SERVICE_FILE="${SYSTEMD_USER_DIR}/whisper-dictation.service"
+HUB_SERVICE_FILE="${SYSTEMD_USER_DIR}/whisper-hub.service"
 VENV="${ROOT}/.venv"
 
 mkdir -p "${AUTOSTART_DIR}" "${APPLICATIONS_DIR}" "${CONFIG_DIR}" "${SYSTEMD_USER_DIR}" "${HOME}/.cache/whisper-dictation"
@@ -100,6 +101,32 @@ StandardError=append:%h/.cache/whisper-dictation/daemon.log
 WantedBy=graphical-session.target
 EOF
 
+# Whisper Hub (Heimserver on the NAS): library sync + job worker in the
+# background. Installed always, enabled only once paired (hub.py pair /
+# the "Heimserver" settings page enable it). Only talks to private LAN/VPN
+# addresses with a pinned certificate.
+cat > "${HUB_SERVICE_FILE}" <<EOF
+[Unit]
+Description=Whisper Hub client (library sync + transcription worker)
+After=graphical-session.target network-online.target
+PartOf=graphical-session.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=${VENV}/bin/python -u ${ROOT}/dictation/hub.py run
+Restart=on-failure
+RestartSec=30
+# Transcription jobs must not make the desktop sluggish.
+Nice=5
+StandardOutput=append:%h/.cache/whisper-dictation/hub.log
+StandardError=append:%h/.cache/whisper-dictation/hub.log
+
+[Install]
+WantedBy=graphical-session.target
+EOF
+
 # App icon (shown in the GNOME dash / app grid and on the window).
 mkdir -p "${ICON_DIR}"
 cp "${ROOT}/assets/${APP_ID}.svg" "${ICON_DIR}/${APP_ID}.svg"
@@ -131,12 +158,17 @@ if command -v systemctl >/dev/null 2>&1; then
   systemctl --user daemon-reload
   systemctl --user enable --now whisper-dictation.service || \
     echo "WARNUNG: konnte den Dienst nicht starten (evtl. erst nach Neuanmeldung)."
+  # Heimserver-Dienst nur aktivieren, wenn schon gekoppelt.
+  if "${VENV}/bin/python" -c "import json,sys; c=json.load(open(sys.argv[1])); sys.exit(0 if c.get('hub_enabled') else 1)" "${CONFIG_FILE}" 2>/dev/null; then
+    systemctl --user enable --now whisper-hub.service || true
+  fi
 else
   "${ROOT}/bin/whisper-dictation.sh" --restart
 fi
 
 printf '\nFertig.\n'
 printf 'systemd-Dienst:   %s\n' "${SERVICE_FILE}"
+printf 'Heimserver-Dienst: %s (aktiv nach dem Koppeln)\n' "${HUB_SERVICE_FILE}"
 printf 'Settings-Starter: %s\n' "${SETTINGS_DESKTOP_FILE}"
 printf 'Config:           %s\n' "${CONFIG_FILE}"
 printf 'Daemon-Log:       %s\n' "${HOME}/.cache/whisper-dictation/daemon.log"

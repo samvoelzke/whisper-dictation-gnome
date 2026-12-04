@@ -41,7 +41,7 @@ os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 # (numpy alone is ~160 ms). common.py is import-cheap (stdlib only).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import CACHE_DIR, RECORDINGS_DIR, llm_chat, load_config
+from common import CACHE_DIR, RECORDINGS_DIR, llm_chat, load_config, trigger_hub_sync
 
 STATE_FILE = CACHE_DIR / "recorder-state.json"
 CHUNK_SECONDS = 300  # 5-minute transcription chunks
@@ -141,6 +141,21 @@ def _probe_duration(audio: Path) -> float:
     except (FileNotFoundError, subprocess.CalledProcessError, ValueError,
             subprocess.TimeoutExpired):
         return 0.0
+
+
+def _audio_path(base: str) -> Path:
+    """Audio file of a recording. Local recordings are always <base>.opus;
+    recordings that came from the Whisper Hub (iPhone, Mac) may be .m4a/.caf,
+    named in meta.json "audio". ffmpeg decodes all of them."""
+    opus = RECORDINGS_DIR / f"{base}.opus"
+    if opus.exists():
+        return opus
+    name = str(_read_json(RECORDINGS_DIR / f"{base}.meta.json", {}).get("audio") or "")
+    if name and "/" not in name and name.startswith(base + "."):
+        other = RECORDINGS_DIR / name
+        if other.exists():
+            return other
+    return opus
 
 
 def _pid_alive(pid: int) -> bool:
@@ -284,6 +299,7 @@ def cmd_record_stop(_args: argparse.Namespace) -> int:
         meta["duration_seconds"] = round(duration, 1)
         _write_json(meta_path, meta)
     print(json.dumps({"base": base, "duration_seconds": round(duration, 1)}))
+    trigger_hub_sync()
     return 0
 
 
@@ -404,6 +420,7 @@ def cmd_import(args: argparse.Namespace) -> int:
     })
     print(json.dumps({"base": base, "title": title,
                       "duration_seconds": round(duration, 1)}))
+    trigger_hub_sync(cfg)
     return 0
 
 
@@ -1017,9 +1034,58 @@ def _find_silence_cut(audio: Path, target: float, window: float) -> float | None
     return min(cands, key=lambda c: abs(c - target))
 
 
+def run_post_pipeline(base: str, cfg: dict[str, Any], total: float,
+                      step=lambda _phase: None) -> None:
+    """Everything after transcription: speakers, organize (kind/title/folder),
+    chapters, auto-note, meeting tasks, memory. Every step is best effort and
+    reports its phase via `step` so the GUI can narrate what's happening.
+    Shared by `transcribe` and the Whisper Hub `post` job (`recorder.py post`)."""
+    if cfg.get("speaker_enabled") and cfg.get("recorder_auto_speakers", True) \
+            and total >= 20:
+        step("speakers")
+        try:
+            cmd_diarize(argparse.Namespace(base=base, quiet=True))
+        except Exception as exc:  # noqa: BLE001 — best effort
+            print(f"[recorder] speakers skipped: {exc}", file=sys.stderr, flush=True)
+    if cfg.get("recorder_auto_title", True):
+        step("title")
+        try:
+            organize_recording(base, cfg)
+        except Exception as exc:  # noqa: BLE001 — AI down never fails transcription
+            print(f"[recorder] organize skipped: {exc}", file=sys.stderr, flush=True)
+            _maybe_auto_title(base, cfg)
+    if cfg.get("recorder_auto_chapters", True) and total >= 120:
+        step("chapters")
+        try:
+            cmd_chapters(argparse.Namespace(base=base))
+        except Exception as exc:  # noqa: BLE001 — best effort
+            print(f"[recorder] chapters skipped: {exc}", file=sys.stderr, flush=True)
+    if cfg.get("recorder_auto_note", True):
+        step("note")
+        try:
+            _maybe_auto_note(base, cfg, total)
+        except Exception as exc:  # noqa: BLE001 — best effort
+            print(f"[recorder] auto-note skipped: {exc}", file=sys.stderr, flush=True)
+    if cfg.get("recorder_auto_tasks", True) and \
+            _read_json(RECORDINGS_DIR / f"{base}.meta.json", {}).get("kind") == "meeting":
+        step("tasks")
+        try:
+            extract_tasks(base, cfg)
+        except Exception as exc:  # noqa: BLE001 — best effort
+            print(f"[recorder] tasks skipped: {exc}", file=sys.stderr, flush=True)
+    if cfg.get("memory_enabled", True):
+        step("memory")
+        try:
+            import memory
+            memory.sync()
+            memory.learn(f"rec:{base}", cfg)
+        except Exception as exc:  # noqa: BLE001 — best effort
+            print(f"[recorder] memory skipped: {exc}", file=sys.stderr, flush=True)
+
+
 def cmd_transcribe(args: argparse.Namespace) -> int:
     base = args.base
-    audio = RECORDINGS_DIR / f"{base}.opus"
+    audio = _audio_path(base)
     if not audio.exists():
         print(json.dumps({"error": "audio_not_found", "base": base}))
         return 1
@@ -1114,53 +1180,39 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
     chars = len(txt_path.read_text()) if txt_path.exists() else 0
     # Post-analysis pipeline — every step is best effort and reports its
     # phase via progress.json so the GUI can narrate what's happening.
-    if cfg.get("speaker_enabled") and cfg.get("recorder_auto_speakers", True) \
-            and total >= 20:
-        _progress(total, "speakers", segs)
-        try:
-            cmd_diarize(argparse.Namespace(base=base, quiet=True))
-        except Exception as exc:  # noqa: BLE001 — best effort
-            print(f"[recorder] speakers skipped: {exc}", file=sys.stderr, flush=True)
-    if cfg.get("recorder_auto_title", True):
-        _progress(total, "title", segs)
-        try:
-            organize_recording(base, cfg)
-        except Exception as exc:  # noqa: BLE001 — AI down never fails transcription
-            print(f"[recorder] organize skipped: {exc}", file=sys.stderr, flush=True)
-            _maybe_auto_title(base, cfg)
-    if cfg.get("recorder_auto_chapters", True) and total >= 120:
-        _progress(total, "chapters", segs)
-        try:
-            cmd_chapters(argparse.Namespace(base=base))
-        except Exception as exc:  # noqa: BLE001 — best effort
-            print(f"[recorder] chapters skipped: {exc}", file=sys.stderr, flush=True)
-    if cfg.get("recorder_auto_note", True):
-        _progress(total, "note", segs)
-        try:
-            _maybe_auto_note(base, cfg, total)
-        except Exception as exc:  # noqa: BLE001 — best effort
-            print(f"[recorder] auto-note skipped: {exc}", file=sys.stderr, flush=True)
-    if cfg.get("recorder_auto_tasks", True) and \
-            _read_json(RECORDINGS_DIR / f"{base}.meta.json", {}).get("kind") == "meeting":
-        _progress(total, "tasks", segs)
-        try:
-            extract_tasks(base, cfg)
-        except Exception as exc:  # noqa: BLE001 — best effort
-            print(f"[recorder] tasks skipped: {exc}", file=sys.stderr, flush=True)
-    if cfg.get("memory_enabled", True):
-        _progress(total, "memory", segs)
-        try:
-            import memory
-            memory.sync()
-            memory.learn(f"rec:{base}", cfg)
-        except Exception as exc:  # noqa: BLE001 — best effort
-            print(f"[recorder] memory skipped: {exc}", file=sys.stderr, flush=True)
+    run_post_pipeline(base, cfg, total, lambda phase: _progress(total, phase, segs))
     _progress(total, "done", segs)
     _notify("Transkription fertig", f"{base} ({chars} Zeichen)")
     print(json.dumps({"base": base, "status": "done", "chars": chars}))
     if args.then_summarize:
         ns = argparse.Namespace(base=base, focus=args.then_summarize)
         cmd_summarize(ns)
+    trigger_hub_sync(cfg)
+    return 0
+
+
+def cmd_post(args: argparse.Namespace) -> int:
+    """Run only the post-transcription pipeline for an already transcribed
+    recording (Whisper Hub `post` job, e.g. an iPhone recording the NAS
+    transcribed but cannot summarise)."""
+    base = args.base
+    txt_path = RECORDINGS_DIR / f"{base}.txt"
+    if not txt_path.exists():
+        print(json.dumps({"error": "transcript_not_found", "base": base}))
+        return 1
+    cfg = load_config()
+    prog_path = RECORDINGS_DIR / f"{base}.progress.json"
+    meta = _read_json(RECORDINGS_DIR / f"{base}.meta.json", {})
+    total = float(meta.get("duration_seconds") or 0) or _probe_duration(_audio_path(base))
+
+    def step(phase: str) -> None:
+        prog = _read_json(prog_path, {})
+        prog["status"] = phase
+        _write_json(prog_path, prog)
+
+    run_post_pipeline(base, cfg, total, step)
+    step("done")
+    print(json.dumps({"base": base, "status": "done"}))
     return 0
 
 
@@ -1531,7 +1583,7 @@ def ensure_word_timings(base: str, cfg: dict | None = None) -> bool:
     if any(s[3] for s in segs):
         return True
     txt_path = RECORDINGS_DIR / f"{base}.txt"
-    audio_path = RECORDINGS_DIR / f"{base}.opus"
+    audio_path = _audio_path(base)
     if not txt_path.exists() or not audio_path.exists():
         return False
     paras = []
@@ -1566,7 +1618,7 @@ def cmd_diarize(args: argparse.Namespace) -> int:
     if getattr(args, "all", False) or not args.base:
         return _diarize_all()
     base = args.base
-    audio_path = RECORDINGS_DIR / f"{base}.opus"
+    audio_path = _audio_path(base)
     txt_path = RECORDINGS_DIR / f"{base}.txt"
     if not audio_path.exists():
         print(json.dumps({"error": "audio_not_found", "base": base}))
@@ -1631,7 +1683,7 @@ def _diarize_all() -> int:
     done, results = 0, []
     for base in bases:
         if not (RECORDINGS_DIR / f"{base}.txt").exists() or \
-                _probe_duration(RECORDINGS_DIR / f"{base}.opus") < MIN_DIARIZE_SECONDS:
+                _probe_duration(_audio_path(base)) < MIN_DIARIZE_SECONDS:
             continue
         buf = io.StringIO()
         try:
@@ -2388,11 +2440,13 @@ def cmd_set_folder(args: argparse.Namespace) -> int:
 
 def cmd_delete(args: argparse.Namespace) -> int:
     base = args.base
+    _audio_path(base).unlink(missing_ok=True)  # .opus or a hub .m4a/.caf
     for suffix in (".opus", ".meta.json", ".txt", ".progress.json",
                    ".summary.md", ".notes.json", ".chapters.json", ".speakers.json",
                    ".tasks.json", ".chat.json", SEGMENTS_SUFFIX):
         (RECORDINGS_DIR / f"{base}{suffix}").unlink(missing_ok=True)
     print(json.dumps({"base": base, "status": "deleted"}))
+    trigger_hub_sync()  # propagate the deletion to the hub (no-op if off)
     return 0
 
 
@@ -2435,6 +2489,10 @@ def main() -> int:
                    help="override chunk length (default: config recorder_chunk_seconds or 300)")
     s.add_argument("--then-summarize", default="", help="focus prompt; summarize after transcribe")
     s.set_defaults(func=cmd_transcribe)
+
+    s = sub.add_parser("post", help="speakers/organize/chapters/note/tasks/memory only")
+    s.add_argument("base")
+    s.set_defaults(func=cmd_post)
 
     s = sub.add_parser("summarize")
     s.add_argument("base")
@@ -2525,7 +2583,7 @@ def main() -> int:
     # Heavy batch work (Whisper, diarization, LLM prep) runs at low priority:
     # same total compute, but typing/browsing stays smooth while it grinds.
     # record-* stays at normal priority — dropping live capture is worse.
-    if args.cmd in ("transcribe", "diarize", "summarize", "chapters",
+    if args.cmd in ("transcribe", "post", "diarize", "summarize", "chapters",
                     "ask", "import", "organize", "tasks", "memory-sync"):
         try:
             os.nice(10)
