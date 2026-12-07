@@ -156,7 +156,7 @@ nonisolated struct AppConfig: Codable, Equatable, Sendable {
     var recorderSource: RecorderSource = .both
     var recorderMicUID = ""
     var recorderModel = WhisperModel.defaultVariant
-    var recorderLanguage = "de"
+    var recorderLanguage = "auto"
     var recorderChunkSeconds = 300
     var recorderBitrate = 32
     var recorderAutoProcess = true

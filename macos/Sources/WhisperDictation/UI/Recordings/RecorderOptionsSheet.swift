@@ -57,7 +57,7 @@ struct RecorderOptionsSheet: View {
                         }
                     } label: {
                         Text("Sprache")
-                        Text("Auto erkennt die Sprache selbst. Nur bei fester Sprache fließen Kontext-Prompt und Wörterbuch ein.")
+                        Text("Auto erkennt Deutsch, Englisch und mehr selbst und übersetzt nichts. Eine feste Sprache zwingt Whisper, alles in diese Sprache zu übertragen.")
                     }
                     Stepper(value: $store.config.recorderChunkSeconds, in: 60...900, step: 30) {
                         Text("Chunk-Länge: \(store.config.recorderChunkSeconds) s")

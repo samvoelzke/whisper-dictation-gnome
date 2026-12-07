@@ -124,6 +124,22 @@ nonisolated enum AudioGain {
         guard gain > 1.2 else { return (samples, 1) }
         return (samples.map { tanhf($0 * gain * 0.95) / 0.95 * 0.95 }, gain)
     }
+
+    /// Share of 100 ms frames that carry sound well above the quietest part (rough speech/sound share).
+    static func speechShare(_ samples: [Float]) -> Double {
+        let frame = 1600
+        guard samples.count >= frame * 10 else { return 0 }
+        var energies: [Float] = []
+        var i = 0
+        while i + frame <= samples.count {
+            var sum: Float = 0
+            for j in i..<(i + frame) { sum += samples[j] * samples[j] }
+            energies.append((sum / Float(frame)).squareRoot())
+            i += frame
+        }
+        let floor = max(energies.sorted()[energies.count / 10], 1e-4)
+        return Double(energies.filter { $0 > floor * 4 && $0 > 0.003 }.count) / Double(energies.count)
+    }
 }
 
 enum EngineError: LocalizedError {
@@ -231,8 +247,50 @@ nonisolated final class WhisperEngine: @unchecked Sendable {
         }
     }
 
+    /// Language of a stretch of audio, judged on up to three 30-second windows spread across it.
+    /// Returns nil when the windows disagree (mixed-language video) or the model is unsure – the caller
+    /// then lets Whisper decide per window. Never returns a language the audio isn't in, so Whisper
+    /// transcribes instead of translating.
+    func detectLanguage(_ samples: [Float]) async throws -> String? {
+        try await queue.run {
+            guard let kit = self.kit else { throw EngineError.notLoaded }
+            let window = 480_000  // 30 s at 16 kHz
+            let count = samples.count
+            guard count >= 48_000 else { return nil }
+            var starts = [0]
+            if count > window * 2 { starts.append(count / 2 - window / 2) }
+            if count > window * 3 { starts.append(count - window) }
+            var votes: [String] = []
+            for start in starts {
+                let slice = Array(samples[start..<min(count, start + window)])
+                guard AudioGain.speechShare(slice) > 0.15 else { continue }
+                let result = try await kit.detectLangauge(audioArray: slice)
+                let confidence = exp(result.langProbs[result.language] ?? -10)
+                guard confidence >= 0.6 else { return nil }
+                votes.append(result.language)
+            }
+            guard let first = votes.first, votes.allSatisfy({ $0 == first }) else { return nil }
+            return first
+        }
+    }
+
+    /// Whisper's well-known hallucinations from subtitle credits in its training data.
+    private static let creditPatterns = [
+        "(?i)untertitel(ung)? (im auftrag |von |des |der |by )[^.!?]*[.!?]?",
+        "(?i)subtitles by[^.!?]*[.!?]?",
+        "(?i)amara\\.org[^.!?]*[.!?]?",
+        "(?i)copyright[^.!?]*(wdr|zdf|ard|swr|ndr|br)[^.!?]*[.!?]?",
+        "Корректор[^.!?\\n]*",
+        "Редактор субтитров[^.!?\\n]*",
+        "(?i)sous-titrage[^.!?]*[.!?]?",
+    ]
+
     static func clean(_ text: String) -> String {
-        text.replacingOccurrences(of: "<\\|[^|]*\\|>", with: "", options: .regularExpression)
+        var text = text
+        for pattern in creditPatterns {
+            text = text.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+        }
+        return text.replacingOccurrences(of: "<\\|[^|]*\\|>", with: "", options: .regularExpression)
             .replacingOccurrences(of: "\\[(BLANK_AUDIO|MUSIK|Musik|Music|MUSIC|Applaus)\\]", with: "", options: .regularExpression)
             .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)

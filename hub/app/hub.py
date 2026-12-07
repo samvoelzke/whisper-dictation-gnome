@@ -544,10 +544,11 @@ def fallback_worker() -> None:
                 from faster_whisper import WhisperModel
                 model = WhisperModel(os.environ.get("HUB_MODEL", "large-v3-turbo"), device="cpu", compute_type="int8",
                                      cpu_threads=os.cpu_count() or 4, download_root=str(HUB_DIR / "models"))
-            lang = os.environ.get("HUB_LANGUAGE", "de") or None
+            # Default: detect the language per segment – German and English videos alike, nothing translated.
+            lang = os.environ.get("HUB_LANGUAGE", "").strip() or None
             write_progress(base, status="running", model="large-v3-turbo (NAS)", backend="faster-whisper")
-            segments, info = model.transcribe(decode_audio(audio), language=lang, vad_filter=True, beam_size=1,
-                                              condition_on_previous_text=False)
+            segments, info = model.transcribe(decode_audio(audio), language=lang, multilingual=lang is None,
+                                              vad_filter=True, beam_size=1, condition_on_previous_text=False)
             done: list[tuple[float, float, str]] = []
             lines = []
             for seg in segments:

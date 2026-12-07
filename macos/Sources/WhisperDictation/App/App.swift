@@ -53,6 +53,9 @@ struct WhisperDictationApp: App {
             options.normalizeGain = !args.contains("--no-gain")
             options.timestamps = !args.contains("--no-timestamps")
             if args.contains("--no-prompt") { options.prompt = "" }
+            if let l = args.firstIndex(of: "--language").flatMap({ $0 + 1 < args.count ? args[$0 + 1] : nil }) {
+                options.language = l == "auto" ? nil : l
+            }
             if args.contains("--no-vad") { options.vad = false }
             if args.contains("--words") { options.wordTimestamps = true }
             if let f = args.firstIndex(of: "--fallback").flatMap({ $0 + 1 < args.count ? Int(args[$0 + 1]) : nil }) { options.fallbackCount = f }
@@ -70,6 +73,13 @@ struct WhisperDictationApp: App {
                     try await engine.load(variant: model, compute: compute)
                     print("[Rechenwerk \(compute) · geladen in \(String(format: "%.1f", Date().timeIntervalSince(loadStart))) s]")
                     let samples = try await AudioFiles.samples(of: file)
+                    var options = options
+                    if args.contains("--detect") {
+                        let t = Date()
+                        let detected = try await engine.detectLanguage(samples)
+                        options.language = detected
+                        print("[Erkannte Sprache: \(detected ?? "gemischt/unklar") · \(String(format: "%.2f", Date().timeIntervalSince(t))) s]")
+                    }
                     for run in 1...max(1, repeats) {
                         let started = Date()
                         let text = try await engine.transcribe(samples, options: options)

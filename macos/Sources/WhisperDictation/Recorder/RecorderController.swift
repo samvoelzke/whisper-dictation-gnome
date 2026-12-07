@@ -358,10 +358,9 @@ final class RecorderController {
             // Word timings only matter for word-level speaker labels; they cost ~15 % extra time.
             var options = TranscriptionOptions(language: language, prompt: "", vad: cfg.vadFilter, wordTimestamps: cfg.speakerEnabled)
             options.normalizeGain = false
-            if language != nil {
-                options.prompt = ([cfg.initialPrompt] + (cfg.dictionary.isEmpty ? [] : [cfg.dictionary.joined(separator: ", ")]))
-                    .filter { !$0.isEmpty }.joined(separator: " ")
-            }
+            let userPrompt = ([cfg.initialPrompt] + (cfg.dictionary.isEmpty ? [] : [cfg.dictionary.joined(separator: ", ")]))
+                .filter { !$0.isEmpty }.joined(separator: " ")
+            if language != nil { options.prompt = userPrompt }
             var pos = progress.secondsDone
             let jobStart = Date()
             updateJob(base) { $0.phase = "running"; $0.started = jobStart; $0.checkpointAt = jobStart }
@@ -376,7 +375,16 @@ final class RecorderController {
                     try await AudioFiles.samples(of: audio, from: from, to: to)
                 }.value
                 if samples.count < 8000 { break }
-                let segments = try await engine.transcribeSegments(samples, offset: pos, options: options)
+                var chunkOptions = options
+                if language == nil {
+                    // Auto: one clear language for the whole chunk → transcribe in exactly that language
+                    // (the German context prompt only for German speech). Mixed or unclear → Whisper
+                    // decides per 30-second window. Either way nothing gets translated.
+                    let detected = try await engine.detectLanguage(samples)
+                    chunkOptions.language = detected
+                    chunkOptions.prompt = detected == "de" ? userPrompt : ""
+                }
+                let segments = try await engine.transcribeSegments(samples, offset: pos, options: chunkOptions)
                 RecordingLibrary.appendSegments(base, segments)
                 RecordingLibrary.appendTranscript(base, Transcript.paragraphs(from: segments))
                 pos = duration > 0.5 ? end : pos + Double(samples.count) / 16_000

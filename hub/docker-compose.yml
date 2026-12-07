@@ -9,7 +9,7 @@ services:
       - "10.66.66.1:8765:8765"       # eigenes WireGuard-VPN
     environment:
       HUB_HOST: "192.168.178.22"
-      HUB_LANGUAGE: "de"
+      HUB_LANGUAGE: ""  # leer = automatisch (Deutsch/Englisch pro Abschnitt)
       HUB_FALLBACK_AFTER: "900"
     volumes:
       - /mnt/storage/whisper:/data
