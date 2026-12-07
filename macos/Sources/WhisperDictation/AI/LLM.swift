@@ -272,6 +272,28 @@ nonisolated enum ClaudeCLI {
         }
     }
 
+    /// Turns a failed CLI run into a readable error: an expired login becomes `.claudeLogin`,
+    /// otherwise the message from the JSON envelope instead of the raw JSON.
+    static func isLoginFailure(_ result: Output) -> Bool {
+        let combined = result.out + result.err
+        return ["authentication_error", "\"api_error_status\":401", "OAuth access token has expired",
+                "OAuth session expired", "Failed to authenticate", "Invalid API key", "Please run /login"]
+            .contains(where: combined.contains)
+    }
+
+    static func checkFailure(_ result: Output) throws {
+        if isLoginFailure(result) { throw LLMError.claudeLogin }
+        let envelope = try? JSONSerialization.jsonObject(with: Data(result.out.utf8)) as? [String: Any]
+        if let envelope, envelope["is_error"] as? Bool == true || result.code != 0 {
+            let message = (envelope["result"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? (envelope["terminal_reason"] as? String) ?? "Code \(result.code)"
+            throw LLMError.claudeFailed(String(message.prefix(300)))
+        }
+        guard result.code == 0 else {
+            throw LLMError.claudeFailed("Code \(result.code): \((result.err.isEmpty ? result.out : result.err).prefix(300))")
+        }
+    }
+
     static func chat(model: String, system: String, user: String, timeout: TimeInterval,
                      jsonSchema: String?, files: [URL]) async throws -> String {
         guard let path else { throw LLMError.claudeMissing }
@@ -293,16 +315,9 @@ nonisolated enum ClaudeCLI {
         if result.code != 0 && result.err.contains("safe-mode") {
             result = try await run(path, args, stdin: prompt, cwd: cwd, timeout: timeout)
         }
-        let combined = result.out + result.err
-        if combined.contains("authentication_error") || combined.contains("\"api_error_status\":401") || combined.contains("OAuth access token has expired") {
-            throw LLMError.claudeLogin
-        }
-        guard result.code == 0 else { throw LLMError.claudeFailed("Code \(result.code): \((result.err.isEmpty ? result.out : result.err).prefix(300))") }
+        try checkFailure(result)
         guard let envelope = try? JSONSerialization.jsonObject(with: Data(result.out.utf8)) as? [String: Any] else {
             throw LLMError.claudeFailed("Unerwartete Antwort")
-        }
-        if envelope["is_error"] as? Bool == true {
-            throw LLMError.claudeFailed(String(describing: envelope["result"] ?? "").prefix(300).description)
         }
         if jsonSchema != nil {
             if let structured = envelope["structured_output"], !(structured is NSNull),

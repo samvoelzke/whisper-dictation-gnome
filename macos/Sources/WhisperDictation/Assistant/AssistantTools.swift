@@ -64,8 +64,7 @@ nonisolated enum AssistantTools {
         if !external { args.append("--strict-mcp-config") }
 
         let result = try await ClaudeCLI.run(claude, args, stdin: user, cwd: undoDir, timeout: 900)
-        let combined = result.out + result.err
-        if combined.contains("authentication_error") || combined.contains("OAuth access token has expired") { throw LLMError.claudeLogin }
+        if ClaudeCLI.isLoginFailure(result) { throw LLMError.claudeLogin }
         guard let envelope = try? JSONSerialization.jsonObject(with: Data(result.out.utf8)) as? [String: Any] else {
             throw LLMError.claudeFailed("Code \(result.code): \((result.err.isEmpty ? result.out : result.err).prefix(300))")
         }
