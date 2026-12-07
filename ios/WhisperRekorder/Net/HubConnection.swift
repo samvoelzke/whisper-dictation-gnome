@@ -62,11 +62,28 @@ final class HubConnection {
     var isOnline: Bool { status == .online }
 
     private init() {
+        Self.importPreconfiguredPairing()
         config = HubConfig.load()
         token = Keychain.get("token")
         if config == nil || token == nil { config = nil; token = nil }
         rebuildSession()
         status = isPaired ? .checking : .unpaired
+    }
+
+    /// One-time import of a pairing that was pushed into the app's Documents folder from the Mac
+    /// (`devicectl device copy to … Documents/preconfigured-hub.json`). The token goes into the
+    /// Keychain and the file is deleted right away, so it never stays on disk or in the app bundle.
+    private static func importPreconfiguredPairing() {
+        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let file = docs.appending(path: "preconfigured-hub.json")
+        guard let data = try? Data(contentsOf: file) else { return }
+        defer { try? FileManager.default.removeItem(at: file) }
+        struct Pre: Decodable { let hosts: [String]; let port: Int; let fingerprint: String; let deviceName: String; let deviceId: String; let token: String }
+        guard let p = try? JSONDecoder().decode(Pre.self, from: data),
+              p.hosts.allSatisfy(HubSecurity.isPrivateHost),
+              let fp = HubSecurity.normalizeFingerprint(p.fingerprint), !p.token.isEmpty else { return }
+        Keychain.set(p.token, account: "token")
+        HubConfig(hosts: p.hosts, port: p.port, fingerprint: fp, deviceName: p.deviceName, deviceId: p.deviceId).save()
     }
 
     private func rebuildSession() {

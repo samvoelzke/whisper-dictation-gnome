@@ -185,6 +185,9 @@ nonisolated struct AppConfig: Codable, Equatable, Sendable {
     var hubDeviceName = ""
     var hubSync = true
     var hubWorker = true
+    // Assistent: Werkzeuge (MCP)
+    var assistantTools = true
+    var assistantExternalMCP = true
     // Über dich (für die KI-Prompts)
     var userName = ""
     var userAbout = ""

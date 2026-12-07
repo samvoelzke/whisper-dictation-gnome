@@ -14,6 +14,10 @@ nonisolated struct AssistantEntry: Codable, Hashable, Sendable {
     var a: String
     var sources: [AssistantSource]
     var at: String
+    /// What the assistant changed with its tools (human readable), and the undo id.
+    var changes: [String]? = nil
+    var undo: String? = nil
+    var undone: Bool? = nil
 }
 
 nonisolated enum AssistantHistory {
@@ -24,6 +28,12 @@ nonisolated enum AssistantHistory {
 
     static func append(_ entry: AssistantEntry) {
         RecordingLibrary.writeJSON(Array((load() + [entry]).suffix(500)), to: AppPaths.assistantFile)
+    }
+
+    static func markUndone(_ undo: String) {
+        var all = load()
+        for i in all.indices where all[i].undo == undo { all[i].undone = true }
+        RecordingLibrary.writeJSON(all, to: AppPaths.assistantFile)
     }
 }
 
@@ -50,13 +60,34 @@ nonisolated enum AssistantService {
             parts.append("Bisheriges Gespraech (nur zum Verstaendnis von Rueckfragen):\n" + recent.map { "\(Persona.name): \($0.q)\nDu: \($0.a.prefix(600))" }.joined(separator: "\n"))
         }
         let user = parts.joined(separator: "\n\n") + "\n\n\(Persona.genitive) Frage: \(question)"
-        let answer = try await client.chat([.system(system), .user(user)], temperature: 0.3, timeout: 600)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var changes: [String] = []
+        var undoID: String?
+        let answer: String
+        let cfg = await MainActor.run { ConfigStore.shared.config }
+        if client.provider == .claude && cfg.assistantTools {
+            let run = try await AssistantTools.run(system: system + AssistantTools.instructions, user: user,
+                                                   model: client.claudeModel, external: cfg.assistantExternalMCP)
+            answer = run.answer
+            changes = run.changes
+            undoID = run.changes.isEmpty ? nil : run.undoID
+        } else {
+            answer = try await client.chat([.system(system), .user(user)], temperature: 0.3, timeout: 600)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         let sources = hits.enumerated().compactMap { i, h -> AssistantSource? in
             answer.contains("[Q\(i + 1)]") ? AssistantSource(n: i + 1, kind: h.kind, ref: h.ref, title: h.title, start: h.start, created: h.created) : nil
         }
-        let entry = AssistantEntry(q: question, a: answer, sources: sources, at: RecordingLibrary.nowISO())
+        var entry = AssistantEntry(q: question, a: answer, sources: sources, at: RecordingLibrary.nowISO())
+        entry.changes = changes.isEmpty ? nil : changes
+        entry.undo = undoID
         AssistantHistory.append(entry)
+        if !changes.isEmpty {
+            await MainActor.run {
+                TaskStore.shared.reload()
+                RecordingLibrary.shared.reload()
+                HubService.shared.syncSoon()
+            }
+        }
         return entry
     }
 }

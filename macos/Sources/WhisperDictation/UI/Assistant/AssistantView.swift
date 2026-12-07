@@ -117,12 +117,49 @@ struct AssistantView: View {
                             }
                         }
                     }
+                    if let changes = entry.changes, !changes.isEmpty { changesBox(entry, changes) }
                     IconButton(symbol: "doc.on.doc", help: "Antwort kopieren", size: 26) {
                         Exporter.copy(entry.a); toast = Toast(text: "In Zwischenablage kopiert ✓")
                     }
                     .padding(.leading, -5)
                 }
             }
+        }
+    }
+
+    /// What the assistant changed with its tools, with undo.
+    private func changesBox(_ entry: AssistantEntry, _ changes: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label(entry.undone == true ? "Rückgängig gemacht" : "Geändert", systemImage: entry.undone == true ? "arrow.uturn.backward" : "checkmark.circle")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(entry.undone == true ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color(nsColor: .systemGreen)))
+                Spacer()
+                if let id = entry.undo, entry.undone != true {
+                    Button("Rückgängig") { undo(id) }
+                        .buttonStyle(PillButtonStyle(kind: .soft, size: .small))
+                }
+            }
+            ForEach(Array(changes.enumerated()), id: \.offset) { _, line in
+                Text("• " + line).font(.system(size: 12.5)).foregroundStyle(.secondary)
+                    .strikethrough(entry.undone == true)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardStyle(cornerRadius: 12)
+    }
+
+    private func undo(_ id: String) {
+        do {
+            try AssistantTools.undo(id)
+            TaskStore.shared.reload()
+            RecordingLibrary.shared.reload()
+            HubService.shared.syncSoon()
+            for i in thread.indices where thread[i].undo == id { thread[i].undone = true }
+            toast = Toast(text: "Änderungen rückgängig gemacht")
+        } catch {
+            toast = Toast(text: "Rückgängig fehlgeschlagen: \(error.localizedDescription)")
         }
     }
 
@@ -302,6 +339,17 @@ struct MemorySettingsSection: View {
             }
             LabeledContent("Gemerkte Fakten") { Button("Ansehen …") { showMemory = true } }
         } header: { Text("Gedächtnis") }
+        Section {
+            Toggle(isOn: $store.config.assistantTools) {
+                Text("Assistent darf Änderungen vornehmen")
+                Text("Aufgaben anlegen, abhaken, zusammenführen, Aufnahmen umbenennen, verschieben, Dokumente speichern – jede Änderung lässt sich unter der Antwort rückgängig machen. Nur mit Claude.")
+            }
+            Toggle(isOn: $store.config.assistantExternalMCP) {
+                Text("Deine Claude-Verbindungen nutzen")
+                Text("Gmail, Kalender, Drive, Docs … aus deinem Claude-Konto. Nach außen schreibt der Assistent nur, wenn du es in der Frage ausdrücklich verlangst.")
+            }
+            .disabled(!store.config.assistantTools)
+        } header: { Text("Assistent – Werkzeuge") }
         .sheet(isPresented: $showMemory) { MemorySheet() }
     }
 }

@@ -4,10 +4,11 @@ import VisionKit
 
 struct PairingView: View {
     let prefill: PairingRequest
-    @State private var server = ""
+    // Your own home server is pre-filled – only the one-time code has to be typed in.
+    @State private var server = "192.168.178.22"
     @State private var code = ""
-    @State private var fingerprint = ""
-    @State private var name = ""
+    @State private var fingerprint = "8f530cdba84c1eb80a92f0020399d187d376a00f11e48daafe0b8a214f109545"
+    @State private var name = "iPhone von Sam"
     @State private var vpnHost = "10.66.66.1"
     @State private var scanning = false
     @State private var busy = false

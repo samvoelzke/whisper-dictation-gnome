@@ -12,6 +12,28 @@ struct WhisperDictationApp: App {
         // Test mode: WhisperDictation --transcribe <file> [--model <variant>] [--no-gain] [--no-timestamps]
         // Transcribes like a dictation, prints the text and exits (no UI, no hotkeys).
         let args = CommandLine.arguments
+        if args.contains("--mcp") {
+            // MCP server for the assistant (started by the Claude CLI): stdio JSON-RPC, no UI.
+            Task { await AppMCPServer.run(); exit(0) }
+            dispatchMain()
+        }
+        if let i = args.firstIndex(of: "--assistant"), i + 1 < args.count {
+            // Test mode: ask the assistant once (with tools), print answer + changes.
+            let question = args[i + 1]
+            Task {
+                do {
+                    let e = try await AssistantService.answer(question, client: LLMClient.current, passages: 6)
+                    print("ANTWORT:", e.a)
+                    print("ÄNDERUNGEN:", e.changes ?? [], "UNDO:", e.undo ?? "-")
+                } catch { print("Fehler:", error.localizedDescription) }
+                exit(0)
+            }
+            dispatchMain()
+        }
+        if let i = args.firstIndex(of: "--assistant-undo"), i + 1 < args.count {
+            do { try AssistantTools.undo(args[i + 1]); print("rückgängig gemacht") } catch { print("Fehler:", error.localizedDescription) }
+            exit(0)
+        }
         if let i = args.firstIndex(of: "--relabel"), i + 1 < args.count {
             // Re-apply speaker labels to a recording's transcript (prints, writes nothing).
             let base = args[i + 1]

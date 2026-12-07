@@ -453,6 +453,17 @@ actor Memory {
         return out
     }
 
+    /// Adds a fact directly (assistant tool). Returns its id.
+    func addFact(subject: String, text: String) async -> Int64 {
+        guard open() != nil else { return -1 }
+        let now = RecordingLibrary.nowISO()
+        let id = run("INSERT INTO facts(subject, text, sources, created, updated) VALUES(?,?,?,?,?)",
+                     [.text(String(subject.prefix(60))), .text(text), .text("assistant"), .text(now), .text(now)])
+        run("INSERT INTO facts_fts(rowid, subject, text) VALUES(?,?,?)", [.int(id), .text(subject), .text(text)])
+        _ = await embedMissing()
+        return id
+    }
+
     func deleteFact(_ id: Int64) {
         run("DELETE FROM facts WHERE id=?", [.int(id)])
         run("DELETE FROM facts_fts WHERE rowid=?", [.int(id)])
